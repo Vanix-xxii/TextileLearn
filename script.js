@@ -20,7 +20,7 @@ document.addEventListener("DOMContentLoaded", function () {
     const mobileMenuBtn = document.getElementById("mobile-menu-btn");
     const closeSidebarBtn = document.getElementById("close-sidebar-btn");
 
-    // Facebook-Style Notification Bell Elements
+    // Notification Bell Elements
     const notificationWrapper = document.getElementById("notification-wrapper");
     const notificationBellBtn = document.getElementById("notification-bell-btn");
     const notificationBadge = document.getElementById("notification-badge");
@@ -46,13 +46,11 @@ document.addEventListener("DOMContentLoaded", function () {
         notificationSettings: "textilelearn_notification_settings"
     };
 
+    // Assessment, Reports, and User Management are Admin-only
     const ADMIN_ONLY_PAGES = new Set([
-        "participants",
-        "agency",
-        "governance",
+        "assessment",
         "reports",
-        "users",
-        "settings"
+        "users"
     ]);
 
     let currentUser = null;
@@ -199,6 +197,10 @@ document.addEventListener("DOMContentLoaded", function () {
 
     function statusClass(status) {
         return String(status || "").toLowerCase().replace(/\s+/g, "-");
+    }
+
+    function isValidEmail(email) {
+        return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || "").trim());
     }
 
     // --------------------------------------------------
@@ -375,7 +377,7 @@ document.addEventListener("DOMContentLoaded", function () {
     const users = loadSavedData(STORAGE_KEYS.users, []);
 
     // --------------------------------------------------
-    // FACEBOOK-STYLE NOTIFICATION SYSTEM
+    // NOTIFICATION BELL SYSTEM
     // --------------------------------------------------
 
     function isNotificationRead(item) {
@@ -414,7 +416,7 @@ document.addEventListener("DOMContentLoaded", function () {
             saveData(STORAGE_KEYS.announcements, announcements);
             renderNotificationBell();
             if (document.getElementById("announcement-list")) {
-                showPage("notifications");
+                showPage("announcements");
             }
             showToast("All notifications marked as read.", "success");
         }
@@ -484,7 +486,7 @@ document.addEventListener("DOMContentLoaded", function () {
         viewAllNotificationsLink.addEventListener("click", function (event) {
             event.preventDefault();
             toggleNotificationDropdown(true);
-            showPage("notifications");
+            showPage("announcements");
         });
     }
 
@@ -495,7 +497,7 @@ document.addEventListener("DOMContentLoaded", function () {
             const idx = Number(itemEl.getAttribute("data-notif-index"));
             markNotificationAsRead(idx);
             toggleNotificationDropdown(true);
-            showPage("notifications");
+            showPage("announcements");
         });
     }
 
@@ -646,7 +648,7 @@ document.addEventListener("DOMContentLoaded", function () {
                                     data-reg-action="reject" data-reg-index="${p.originalIndex}">
                                     Reject
                                 </button>
-                            ` : `<span class="text-muted">Processed</span>`}
+                            ` : `<span class="text-muted">${escapeHTML(p.status)}</span>`}
                         </div>
                     </td>
                 ` : ""}
@@ -725,7 +727,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
     function agencyRows() {
         if (!agencies.length) {
-            return '<tr><td colspan="5">No agencies registered yet.</td></tr>';
+            return `<tr><td colspan="${isAdmin() ? 5 : 4}">No agencies registered yet.</td></tr>`;
         }
 
         return agencies.map((agency, index) => `
@@ -738,29 +740,31 @@ document.addEventListener("DOMContentLoaded", function () {
                         ${escapeHTML(agency.status)}
                     </span>
                 </td>
-                <td>
-                    <div class="action-group">
-                        <button type="button" class="btn-sm primary-button"
-                            data-agency-action="edit" data-agency-index="${index}">
-                            Edit
-                        </button>
-                        <button type="button" class="btn-sm btn-danger"
-                            data-agency-action="delete" data-agency-index="${index}">
-                            Delete
-                        </button>
-                        <button type="button" class="btn-sm btn-secondary"
-                            data-agency-action="toggle" data-agency-index="${index}">
-                            ${agency.status === "Active" ? "Deactivate" : "Activate"}
-                        </button>
-                    </div>
-                </td>
+                ${isAdmin() ? `
+                    <td>
+                        <div class="action-group">
+                            <button type="button" class="btn-sm primary-button"
+                                data-agency-action="edit" data-agency-index="${index}">
+                                Edit
+                            </button>
+                            <button type="button" class="btn-sm btn-danger"
+                                data-agency-action="delete" data-agency-index="${index}">
+                                Delete
+                            </button>
+                            <button type="button" class="btn-sm btn-secondary"
+                                data-agency-action="toggle" data-agency-index="${index}">
+                                ${agency.status === "Active" ? "Deactivate" : "Activate"}
+                            </button>
+                        </div>
+                    </td>
+                ` : ""}
             </tr>
         `).join("");
     }
 
     function governanceRows() {
         if (!governanceRecords.length) {
-            return '<tr><td colspan="4">No governance records have been added yet.</td></tr>';
+            return `<tr><td colspan="${isAdmin() ? 4 : 3}">No governance records have been added yet.</td></tr>`;
         }
 
         return governanceRecords.map((record, index) => `
@@ -772,22 +776,24 @@ document.addEventListener("DOMContentLoaded", function () {
                         ${escapeHTML(record.status)}
                     </span>
                 </td>
-                <td>
-                    <div class="action-group">
-                        <button type="button" class="btn-sm primary-button"
-                            data-governance-action="edit" data-governance-index="${index}">
-                            Edit
-                        </button>
-                        <button type="button" class="btn-sm btn-danger"
-                            data-governance-action="delete" data-governance-index="${index}">
-                            Delete
-                        </button>
-                        <button type="button" class="btn-sm btn-secondary"
-                            data-governance-action="toggle" data-governance-index="${index}">
-                            ${record.status === "Active" ? "Deactivate" : "Activate"}
-                        </button>
-                    </div>
-                </td>
+                ${isAdmin() ? `
+                    <td>
+                        <div class="action-group">
+                            <button type="button" class="btn-sm primary-button"
+                                data-governance-action="edit" data-governance-index="${index}">
+                                Edit
+                            </button>
+                            <button type="button" class="btn-sm btn-danger"
+                                data-governance-action="delete" data-governance-index="${index}">
+                                Delete
+                            </button>
+                            <button type="button" class="btn-sm btn-secondary"
+                                data-governance-action="toggle" data-governance-index="${index}">
+                                ${record.status === "Active" ? "Deactivate" : "Activate"}
+                            </button>
+                        </div>
+                    </td>
+                ` : ""}
             </tr>
         `).join("");
     }
@@ -1123,7 +1129,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         <div class="stat-card">
                             <div class="stat-info">
                                 <p>${isAdmin() ? "Registered Trainees" : "My Registrations"}</p>
-                                <h2>${isAdmin() ? participants.length : visibleParticipants.length}</h2>
+                                <h2>${isAdmin() ? participants.length : visibleRegistrations.length}</h2>
                             </div>
                             <div class="stat-icon-box">
                                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle></svg>
@@ -1165,7 +1171,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         <div class="content-card" style="margin-bottom:0;">
                             <div class="card-header-flex">
                                 <h3>Recent Activities</h3>
-                                <button type="button" class="btn-sm btn-outline" data-quick-nav="notifications">
+                                <button type="button" class="btn-sm btn-outline" data-quick-nav="announcements">
                                     View Updates
                                 </button>
                             </div>
@@ -1410,7 +1416,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     </div>
 
                     <div class="content-card">
-                        <h3>${isAdmin() ? "Registration Requests" : "My Registration Requests"}</h3>
+                        <h3>${isAdmin() ? "Registration Requests & Approval" : "My Registration Status"}</h3>
                         <div class="table-wrapper">
                             <table>
                                 <thead>
@@ -1628,37 +1634,39 @@ document.addEventListener("DOMContentLoaded", function () {
             description: "Add, view, edit, and manage participating agencies",
             content: function () {
                 return `
-                    <div class="content-card">
-                        <h3>Add New Agency</h3>
-                        <form id="agency-form">
-                            <div class="form-grid-2">
-                                <div class="form-group">
-                                    <label for="agency-name">Agency Name</label>
-                                    <input type="text" id="agency-name" placeholder="Enter agency name" required>
+                    ${isAdmin() ? `
+                        <div class="content-card">
+                            <h3>Add New Agency</h3>
+                            <form id="agency-form">
+                                <div class="form-grid-2">
+                                    <div class="form-group">
+                                        <label for="agency-name">Agency Name</label>
+                                        <input type="text" id="agency-name" placeholder="Enter agency name" required>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="agency-contact">Contact Person</label>
+                                        <input type="text" id="agency-contact" placeholder="Enter contact person's name" required>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="agency-email">Email Address</label>
+                                        <input type="email" id="agency-email" placeholder="Enter agency email" required>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="agency-status">Agency Status</label>
+                                        <select id="agency-status" required>
+                                            <option value="Active">Active</option>
+                                            <option value="Inactive">Inactive</option>
+                                        </select>
+                                    </div>
                                 </div>
-                                <div class="form-group">
-                                    <label for="agency-contact">Contact Person</label>
-                                    <input type="text" id="agency-contact" placeholder="Enter contact person's name" required>
-                                </div>
-                                <div class="form-group">
-                                    <label for="agency-email">Email Address</label>
-                                    <input type="email" id="agency-email" placeholder="Enter agency email" required>
-                                </div>
-                                <div class="form-group">
-                                    <label for="agency-status">Agency Status</label>
-                                    <select id="agency-status" required>
-                                        <option value="Active">Active</option>
-                                        <option value="Inactive">Inactive</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <button type="submit" class="primary-button">Add Agency</button>
-                        </form>
-                    </div>
+                                <button type="submit" class="primary-button">Add Agency</button>
+                            </form>
+                        </div>
+                    ` : ""}
 
                     <div class="content-card">
                         <h3>Agency Directory</h3>
-                        <p>Manage the agencies and organizations participating in the program.</p>
+                        <p>View participating agencies and organizations in the training program.</p>
                         <div class="table-wrapper">
                             <table>
                                 <thead>
@@ -1667,7 +1675,7 @@ document.addEventListener("DOMContentLoaded", function () {
                                         <th>Contact Person</th>
                                         <th>Email</th>
                                         <th>Status</th>
-                                        <th>Actions</th>
+                                        ${isAdmin() ? "<th>Actions</th>" : ""}
                                     </tr>
                                 </thead>
                                 <tbody>${agencyRows()}</tbody>
@@ -1683,34 +1691,36 @@ document.addEventListener("DOMContentLoaded", function () {
             description: "Add, view, edit, and manage governance policies and guidelines",
             content: function () {
                 return `
-                    <div class="content-card">
-                        <h3>Add Governance Record</h3>
-                        <form id="governance-form">
-                            <div class="form-grid-2">
-                                <div class="form-group">
-                                    <label for="governance-name">Record Name</label>
-                                    <input type="text" id="governance-name" placeholder="Example: Training Policy" required>
+                    ${isAdmin() ? `
+                        <div class="content-card">
+                            <h3>Add Governance Record</h3>
+                            <form id="governance-form">
+                                <div class="form-grid-2">
+                                    <div class="form-group">
+                                        <label for="governance-name">Record Name</label>
+                                        <input type="text" id="governance-name" placeholder="Example: Training Policy" required>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="governance-status">Status</label>
+                                        <select id="governance-status" required>
+                                            <option value="Active">Active</option>
+                                            <option value="For Review">For Review</option>
+                                            <option value="Inactive">Inactive</option>
+                                        </select>
+                                    </div>
                                 </div>
                                 <div class="form-group">
-                                    <label for="governance-status">Status</label>
-                                    <select id="governance-status" required>
-                                        <option value="Active">Active</option>
-                                        <option value="For Review">For Review</option>
-                                        <option value="Inactive">Inactive</option>
-                                    </select>
+                                    <label for="governance-description">Description</label>
+                                    <textarea id="governance-description" rows="4" placeholder="Enter the policy or guideline description" required></textarea>
                                 </div>
-                            </div>
-                            <div class="form-group">
-                                <label for="governance-description">Description</label>
-                                <textarea id="governance-description" rows="4" placeholder="Enter the policy or guideline description" required></textarea>
-                            </div>
-                            <button type="submit" class="primary-button">Add Governance Record</button>
-                        </form>
-                    </div>
+                                <button type="submit" class="primary-button">Add Governance Record</button>
+                            </form>
+                        </div>
+                    ` : ""}
 
                     <div class="content-card">
                         <h3>Governance Records Directory</h3>
-                        <p>Manage system policies, procedures, and guidelines.</p>
+                        <p>View system policies, procedures, and guidelines.</p>
                         <div class="table-wrapper">
                             <table>
                                 <thead>
@@ -1718,7 +1728,7 @@ document.addEventListener("DOMContentLoaded", function () {
                                         <th>Record Name</th>
                                         <th>Description</th>
                                         <th>Status</th>
-                                        <th>Actions</th>
+                                        ${isAdmin() ? "<th>Actions</th>" : ""}
                                     </tr>
                                 </thead>
                                 <tbody>${governanceRows()}</tbody>
@@ -1797,9 +1807,9 @@ document.addEventListener("DOMContentLoaded", function () {
             }
         },
 
-        notifications: {
-            title: "Notifications & Announcements",
-            description: "Create and view training updates and announcements",
+        announcements: {
+            title: "Announcements",
+            description: "Create and view training announcements and notifications",
             content: function () {
                 return `
                     ${isAdmin() ? `
@@ -1982,78 +1992,101 @@ document.addEventListener("DOMContentLoaded", function () {
                 const notifSettings = loadNotificationSettings();
 
                 return `
-                    <div class="content-card">
-                        <h3>System Information</h3>
-                        <form id="settings-form">
-                            <div class="form-grid-2">
-                                <div class="form-group">
-                                    <label for="setting-system-name">System Name</label>
-                                    <input id="setting-system-name" value="${escapeHTML(settings.systemName)}" required>
+                    ${isAdmin() ? `
+                        <div class="content-card">
+                            <h3>System Information</h3>
+                            <form id="settings-form">
+                                <div class="form-grid-2">
+                                    <div class="form-group">
+                                        <label for="setting-system-name">System Name</label>
+                                        <input id="setting-system-name" value="${escapeHTML(settings.systemName)}" required>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="setting-system-type">System Type</label>
+                                        <input id="setting-system-type" value="${escapeHTML(settings.systemType)}" required>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="setting-project">Project</label>
+                                        <input id="setting-project" value="${escapeHTML(settings.project)}" required>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="setting-version">Version</label>
+                                        <input id="setting-version" value="${escapeHTML(settings.version)}" required>
+                                    </div>
                                 </div>
-                                <div class="form-group">
-                                    <label for="setting-system-type">System Type</label>
-                                    <input id="setting-system-type" value="${escapeHTML(settings.systemType)}" required>
-                                </div>
-                                <div class="form-group">
-                                    <label for="setting-project">Project</label>
-                                    <input id="setting-project" value="${escapeHTML(settings.project)}" required>
-                                </div>
-                                <div class="form-group">
-                                    <label for="setting-version">Version</label>
-                                    <input id="setting-version" value="${escapeHTML(settings.version)}" required>
-                                </div>
-                            </div>
-                            <button type="submit" class="primary-button">Save Settings</button>
-                        </form>
-                    </div>
-
-                    <div class="content-card">
-                        <h3>Notification Settings</h3>
-                        <form id="notification-settings-form">
-                            <div class="form-group" style="display:flex;align-items:center;gap:10px;">
-                                <input type="checkbox" id="notif-email" ${notifSettings.email ? "checked" : ""}>
-                                <label for="notif-email" style="margin:0;">Enable Email Notifications</label>
-                            </div>
-                            <div class="form-group" style="display:flex;align-items:center;gap:10px;">
-                                <input type="checkbox" id="notif-sms" ${notifSettings.sms ? "checked" : ""}>
-                                <label for="notif-sms" style="margin:0;">Enable SMS Notifications</label>
-                            </div>
-                            <div class="form-group" style="display:flex;align-items:center;gap:10px;">
-                                <input type="checkbox" id="notif-system" ${notifSettings.system ? "checked" : ""}>
-                                <label for="notif-system" style="margin:0;">Enable System Alerts</label>
-                            </div>
-                            <button type="submit" class="primary-button">Save Notification Settings</button>
-                        </form>
-                    </div>
-
-                    <div class="content-card">
-                        <h3>Data Backup & Recovery</h3>
-                        <p>Download a complete JSON backup of all system data or restore from a previously saved backup file.</p>
-                        <div class="action-group">
-                            <button type="button" class="primary-button" id="download-backup-btn">Download Data Backup</button>
-                            <label for="restore-backup-file" class="btn-label btn-ocean" style="cursor:pointer;margin:0;">
-                                Restore from Backup
-                            </label>
-                            <input type="file" id="restore-backup-file" accept=".json" hidden>
+                                <button type="submit" class="primary-button">Save Settings</button>
+                            </form>
                         </div>
-                    </div>
+
+                        <div class="content-card">
+                            <h3>Notification Settings</h3>
+                            <form id="notification-settings-form">
+                                <div class="form-group" style="display:flex;align-items:center;gap:10px;">
+                                    <input type="checkbox" id="notif-email" ${notifSettings.email ? "checked" : ""}>
+                                    <label for="notif-email" style="margin:0;">Enable Email Notifications</label>
+                                </div>
+                                <div class="form-group" style="display:flex;align-items:center;gap:10px;">
+                                    <input type="checkbox" id="notif-sms" ${notifSettings.sms ? "checked" : ""}>
+                                    <label for="notif-sms" style="margin:0;">Enable SMS Notifications</label>
+                                </div>
+                                <div class="form-group" style="display:flex;align-items:center;gap:10px;">
+                                    <input type="checkbox" id="notif-system" ${notifSettings.system ? "checked" : ""}>
+                                    <label for="notif-system" style="margin:0;">Enable System Alerts</label>
+                                </div>
+                                <button type="submit" class="primary-button">Save Notification Settings</button>
+                            </form>
+                        </div>
+
+                        <div class="content-card">
+                            <h3>Data Backup & Recovery</h3>
+                            <p>Download a complete JSON backup of all system data or restore from a previously saved backup file.</p>
+                            <div class="action-group">
+                                <button type="button" class="primary-button" id="download-backup-btn">Download Data Backup</button>
+                                <label for="restore-backup-file" class="btn-label btn-ocean" style="cursor:pointer;margin:0;">
+                                    Restore from Backup
+                                </label>
+                                <input type="file" id="restore-backup-file" accept=".json" hidden>
+                            </div>
+                        </div>
+                    ` : `
+                        <div class="content-card">
+                            <h3>System & Preferences</h3>
+                            <p><strong>System Name:</strong> ${escapeHTML(settings.systemName)}</p>
+                            <p><strong>System Type:</strong> ${escapeHTML(settings.systemType)}</p>
+                            <p><strong>Version:</strong> ${escapeHTML(settings.version)}</p>
+                            <p class="text-muted" style="margin-top:12px;">System-wide configuration and backups are managed by Administrators.</p>
+                        </div>
+                    `}
                 `;
             }
         }
     };
 
     // --------------------------------------------------
-    // DISPLAY PAGE
+    // DISPLAY PAGE & ROUTE PROTECTION
     // --------------------------------------------------
 
     function showPage(pageName) {
-        if (!isAdmin() && ADMIN_ONLY_PAGES.has(pageName)) {
-            showToast("This page is available to administrators only.", "warning");
-            pageName = "dashboard";
+        const cleanPage = String(pageName || "dashboard").replace(/^#/, "");
+
+        if (!isAdmin() && ADMIN_ONLY_PAGES.has(cleanPage)) {
+            showToast("Access denied: This page is restricted to Administrators.", "error");
+            if (window.location.hash && window.location.hash !== "#dashboard") {
+                window.location.hash = "#dashboard";
+            }
+            renderPage("dashboard");
+            return;
         }
 
+        renderPage(cleanPage);
+    }
+
+    function renderPage(pageName) {
         const page = pages[pageName];
-        if (!page) return;
+        if (!page) {
+            renderPage("dashboard");
+            return;
+        }
 
         if (!pageTitle || !pageDescription || !pageContent) {
             console.error("Required page elements are missing from index.html.");
@@ -2081,6 +2114,12 @@ document.addEventListener("DOMContentLoaded", function () {
             renderDashboardChart();
         }
     }
+
+    window.addEventListener("hashchange", function () {
+        if (!currentUser) return;
+        const hashPage = (window.location.hash || "#dashboard").replace(/^#/, "");
+        showPage(hashPage);
+    });
 
     // --------------------------------------------------
     // PDF AND EXCEL EXPORT
@@ -2117,6 +2156,11 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     async function exportReport(reportType, format) {
+        if (!isAdmin()) {
+            showToast("Access denied: Only administrators can export reports.", "error");
+            return;
+        }
+
         const report = reportDefinitions[reportType];
         if (!report) {
             showToast("The selected report is not available.", "error");
@@ -2358,10 +2402,56 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     // --------------------------------------------------
+    // SHOW / HIDE PASSWORD TOGGLE
+    // --------------------------------------------------
+
+    function setPasswordVisibility(inputId, btn, show) {
+        const input = document.getElementById(inputId);
+        if (!input) return;
+
+        input.type = show ? "text" : "password";
+
+        if (btn) {
+            btn.setAttribute("aria-pressed", String(show));
+            btn.setAttribute("aria-label", show ? "Hide password" : "Show password");
+            btn.title = show ? "Hide password" : "Show password";
+            btn.classList.toggle("is-visible", show);
+
+            const eyeOpen = btn.querySelector(".icon-eye-open");
+            const eyeClosed = btn.querySelector(".icon-eye-closed");
+            if (eyeOpen && eyeClosed) {
+                eyeOpen.style.display = show ? "none" : "inline-flex";
+                eyeClosed.style.display = show ? "inline-flex" : "none";
+            }
+        }
+    }
+
+    document.addEventListener("click", function (event) {
+        const toggleBtn = event.target.closest("[data-toggle-password]");
+        if (!toggleBtn) return;
+
+        event.preventDefault();
+        const targetInputId = toggleBtn.getAttribute("data-toggle-password");
+        const input = document.getElementById(targetInputId);
+        if (!input) return;
+
+        const shouldShow = input.type === "password";
+        setPasswordVisibility(targetInputId, toggleBtn, shouldShow);
+    });
+
+    function resetAllPasswordToggles() {
+        document.querySelectorAll("[data-toggle-password]").forEach(btn => {
+            const targetId = btn.getAttribute("data-toggle-password");
+            setPasswordVisibility(targetId, btn, false);
+        });
+    }
+
+    // --------------------------------------------------
     // AUTHENTICATION
     // --------------------------------------------------
 
     function showAuth(view) {
+        resetAllPasswordToggles();
         document.querySelectorAll("[data-auth-view]").forEach(form => {
             form.hidden = form.getAttribute("data-auth-view") !== view;
         });
@@ -2380,10 +2470,12 @@ document.addEventListener("DOMContentLoaded", function () {
             headerUser.textContent = user.name + " (" + user.role + ")";
         }
 
-        showPage("dashboard");
+        const requestedHash = (window.location.hash || "#dashboard").replace(/^#/, "");
+        showPage(requestedHash || "dashboard");
     }
 
     function logout() {
+        stopQrScanner();
         currentUser = null;
         updateNavigationVisibility();
         localStorage.removeItem(STORAGE_KEYS.currentUser);
@@ -2432,61 +2524,83 @@ document.addEventListener("DOMContentLoaded", function () {
         loginForm.addEventListener("submit", function (event) {
             event.preventDefault();
 
-            const email = document.getElementById("login-email").value.trim().toLowerCase();
-            const password = document.getElementById("login-password").value;
+            const emailInput = document.getElementById("login-email");
+            const passwordInput = document.getElementById("login-password");
+            const email = (emailInput ? emailInput.value : "").trim().toLowerCase();
+            const password = passwordInput ? passwordInput.value : "";
 
-            const user = users.find(u =>
-                (u.email || "").toLowerCase() === email &&
-                u.password === password
-            );
-
-            if (!user) {
-                showToast("Invalid email or password. Please check your credentials or sign up.", "error");
+            if (!email || !password) {
+                showToast("Please enter both your email address and password.", "warning");
                 return;
             }
 
-            if ((user.status || "Active") !== "Active") {
+            if (!isValidEmail(email)) {
+                showToast("Please enter a valid email address.", "warning");
+                return;
+            }
+
+            const matchedByEmail = users.find(u =>
+                (u.email || "").trim().toLowerCase() === email
+            );
+
+            if (!matchedByEmail) {
+                showToast("No account found with that email. Please check your email or create an account.", "error");
+                return;
+            }
+
+            if ((matchedByEmail.status || "Active") !== "Active") {
                 showToast("This account is inactive. Please contact the administrator.", "warning");
                 return;
             }
 
-            localStorage.setItem(STORAGE_KEYS.currentUser, JSON.stringify(user));
-            openApplication(user);
-            showToast("Welcome back, " + user.name + "!", "success");
+            if (matchedByEmail.password !== password) {
+                showToast("Incorrect password. Please try again or use Forgot Password.", "error");
+                return;
+            }
+
+            localStorage.setItem(STORAGE_KEYS.currentUser, JSON.stringify(matchedByEmail));
+            loginForm.reset();
+            resetAllPasswordToggles();
+            openApplication(matchedByEmail);
+            showToast("Welcome back, " + matchedByEmail.name + "!", "success");
         });
     }
 
-    // SIGNUP FORM (First account automatically becomes Admin)
+    // SIGNUP FORM (First account automatically becomes Admin; subsequent accounts become User)
     const signupForm = document.getElementById("signup-form");
     if (signupForm) {
         signupForm.addEventListener("submit", function (event) {
             event.preventDefault();
 
-            const name = document.getElementById("signup-name").value.trim();
-            const email = document.getElementById("signup-email").value.trim().toLowerCase();
-            const password = document.getElementById("signup-password").value;
+            const name = (document.getElementById("signup-name")?.value || "").trim();
+            const email = (document.getElementById("signup-email")?.value || "").trim().toLowerCase();
+            const password = document.getElementById("signup-password")?.value || "";
             const confirmInput = document.getElementById("signup-confirm");
             const confirm = confirmInput ? confirmInput.value : password;
 
-            if (!name || !email || !password) {
-                return showToast("Please complete all sign-up fields.", "warning");
+            if (!name) {
+                return showToast("Please enter your full name.", "warning");
             }
 
-            if (password.length < 6) {
-                return showToast("Password must be at least 6 characters.", "warning");
+            if (!email || !isValidEmail(email)) {
+                return showToast("Please enter a valid email address.", "warning");
+            }
+
+            if (!password || password.length < 6) {
+                return showToast("Password must be at least 6 characters long.", "warning");
             }
 
             if (password !== confirm) {
                 return showToast("Passwords do not match.", "error");
             }
 
-            if (users.some(u => (u.email || "").toLowerCase() === email)) {
-                return showToast("This email is already registered.", "error");
+            if (users.some(u => (u.email || "").trim().toLowerCase() === email)) {
+                return showToast("An account with this email is already registered.", "error");
             }
 
             const role = users.length === 0 ? "Admin" : "User";
 
-            const user = {
+            const newUser = {
                 name,
                 email,
                 role,
@@ -2494,16 +2608,17 @@ document.addEventListener("DOMContentLoaded", function () {
                 status: "Active"
             };
 
-            users.push(user);
+            users.push(newUser);
 
             if (!saveData(STORAGE_KEYS.users, users)) {
                 users.pop();
                 return;
             }
 
-            localStorage.setItem(STORAGE_KEYS.currentUser, JSON.stringify(user));
+            localStorage.setItem(STORAGE_KEYS.currentUser, JSON.stringify(newUser));
             signupForm.reset();
-            openApplication(user);
+            resetAllPasswordToggles();
+            openApplication(newUser);
             showToast("Account created (" + role + ")!", "success");
         });
     }
@@ -2514,14 +2629,18 @@ document.addEventListener("DOMContentLoaded", function () {
         resetForm.addEventListener("submit", function (event) {
             event.preventDefault();
 
-            const email = document.getElementById("reset-email").value.trim().toLowerCase();
-            const password = document.getElementById("reset-password").value;
+            const email = (document.getElementById("reset-email")?.value || "").trim().toLowerCase();
+            const password = document.getElementById("reset-password")?.value || "";
 
-            if (password.length < 6) {
-                return showToast("Password must be at least 6 characters.", "warning");
+            if (!email || !isValidEmail(email)) {
+                return showToast("Please enter a valid registered email address.", "warning");
             }
 
-            const user = users.find(u => (u.email || "").toLowerCase() === email);
+            if (!password || password.length < 6) {
+                return showToast("New password must be at least 6 characters.", "warning");
+            }
+
+            const user = users.find(u => (u.email || "").trim().toLowerCase() === email);
             if (!user) {
                 return showToast("No account was found with that email.", "error");
             }
@@ -2535,8 +2654,9 @@ document.addEventListener("DOMContentLoaded", function () {
             }
 
             resetForm.reset();
+            resetAllPasswordToggles();
             showAuth("login");
-            showToast("Password updated. Please log in.", "success");
+            showToast("Password updated. Please log in with your new password.", "success");
         });
     }
 
@@ -2551,6 +2671,11 @@ document.addEventListener("DOMContentLoaded", function () {
 
             if (pageName !== "attendance") {
                 stopQrScanner();
+            }
+
+            if (!isAdmin() && ADMIN_ONLY_PAGES.has(pageName)) {
+                showToast("Access denied: This page is restricted to Administrators.", "error");
+                return;
             }
 
             showPage(pageName);
@@ -2577,21 +2702,21 @@ document.addEventListener("DOMContentLoaded", function () {
             if (markReadBtn) {
                 const idx = Number(markReadBtn.getAttribute("data-mark-read-index"));
                 markNotificationAsRead(idx);
-                showPage("notifications");
+                showPage("announcements");
                 return;
             }
 
-            // MARK ALL READ ON NOTIFICATIONS PAGE
+            // MARK ALL READ ON ANNOUNCEMENTS PAGE
             if (event.target.closest("#page-mark-all-read")) {
                 markAllNotificationsAsRead();
                 return;
             }
 
-            // REGISTRATION APPROVAL / REJECTION
+            // REGISTRATION APPROVAL / REJECTION (ADMIN ONLY)
             const regAction = event.target.closest("[data-reg-action]");
             if (regAction) {
                 if (!isAdmin()) {
-                    return showToast("Only administrators can approve or reject registrations.", "error");
+                    return showToast("Unauthorized: Only administrators can approve or reject registrations.", "error");
                 }
 
                 const index = Number(regAction.getAttribute("data-reg-index"));
@@ -2600,30 +2725,54 @@ document.addEventListener("DOMContentLoaded", function () {
                 if (!reg) return;
 
                 const newStatus = action === "approve" ? "Approved" : "Rejected";
+                const previousStatus = reg.status;
                 reg.status = newStatus;
 
-                const existingParticipant = participants.find(p =>
+                const participantIdx = participants.findIndex(p =>
                     (p.email || "").toLowerCase() === (reg.email || "").toLowerCase() &&
                     p.program === reg.program
                 );
 
-                if (existingParticipant) {
-                    existingParticipant.status = newStatus;
-                } else if (newStatus === "Approved") {
-                    participants.push({ ...reg, status: "Approved" });
+                if (newStatus === "Approved") {
+                    if (participantIdx !== -1) {
+                        participants[participantIdx] = {
+                            ...participants[participantIdx],
+                            name: reg.name,
+                            email: reg.email,
+                            contact: reg.contact,
+                            program: reg.program,
+                            agency: reg.agency,
+                            status: "Approved"
+                        };
+                    } else {
+                        participants.push({
+                            name: reg.name,
+                            email: reg.email,
+                            contact: reg.contact,
+                            program: reg.program,
+                            agency: reg.agency,
+                            status: "Approved"
+                        });
+                    }
+                } else if (newStatus === "Rejected" && participantIdx !== -1) {
+                    participants.splice(participantIdx, 1);
                 }
 
-                saveData(STORAGE_KEYS.registrations, registrations);
-                saveData(STORAGE_KEYS.participants, participants);
+                if (!saveData(STORAGE_KEYS.registrations, registrations) ||
+                    !saveData(STORAGE_KEYS.participants, participants)) {
+                    reg.status = previousStatus;
+                    return;
+                }
+
                 showPage("registration");
                 showToast("Registration marked as " + newStatus + ".", "success");
                 return;
             }
 
-            // AGENCY MANAGEMENT ACTIONS
+            // AGENCY MANAGEMENT ACTIONS (ADMIN ONLY)
             const agencyAction = event.target.closest("[data-agency-action]");
             if (agencyAction) {
-                if (!isAdmin()) return showToast("Only administrators can manage agencies.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can manage agencies.", "error");
 
                 const index = Number(agencyAction.getAttribute("data-agency-index"));
                 const action = agencyAction.getAttribute("data-agency-action");
@@ -2691,10 +2840,10 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
 
-            // GOVERNANCE MANAGEMENT ACTIONS
+            // GOVERNANCE MANAGEMENT ACTIONS (ADMIN ONLY)
             const governanceAction = event.target.closest("[data-governance-action]");
             if (governanceAction) {
-                if (!isAdmin()) return showToast("Only administrators can manage governance records.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can manage governance records.", "error");
 
                 const index = Number(governanceAction.getAttribute("data-governance-index"));
                 const action = governanceAction.getAttribute("data-governance-action");
@@ -2765,10 +2914,10 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
 
-            // ASSESSMENT MANAGEMENT ACTIONS
+            // ASSESSMENT MANAGEMENT ACTIONS (ADMIN ONLY)
             const assessmentAction = event.target.closest("[data-assessment-action]");
             if (assessmentAction) {
-                if (!isAdmin()) return showToast("Only administrators can manage assessments.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can manage assessments.", "error");
 
                 const index = Number(assessmentAction.getAttribute("data-assessment-index"));
                 const action = assessmentAction.getAttribute("data-assessment-action");
@@ -2845,10 +2994,10 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
 
-            // COMPLETION RECORD ACTIONS
+            // COMPLETION RECORD ACTIONS (ADMIN ONLY)
             const completionAction = event.target.closest("[data-completion-action]");
             if (completionAction) {
-                if (!isAdmin()) return showToast("Only administrators can manage completion records.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can manage completion records.", "error");
 
                 const index = Number(completionAction.getAttribute("data-completion-index"));
                 const action = completionAction.getAttribute("data-completion-action");
@@ -2918,10 +3067,10 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
 
-            // USER ACCOUNT MANAGEMENT
+            // USER ACCOUNT MANAGEMENT (ADMIN ONLY)
             const userAction = event.target.closest("[data-user-action]");
             if (userAction) {
-                if (!isAdmin()) return showToast("Only administrators can manage user accounts.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can manage user accounts.", "error");
 
                 const index = Number(userAction.getAttribute("data-user-index"));
                 const action = userAction.getAttribute("data-user-action");
@@ -3013,10 +3162,10 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
 
-            // REPORT EXPORT
+            // REPORT EXPORT (ADMIN ONLY)
             const exportButton = event.target.closest("[data-export-format]");
             if (exportButton) {
-                if (!isAdmin()) return showToast("Only administrators can export reports.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can export reports.", "error");
                 exportReport(
                     exportButton.getAttribute("data-report-type"),
                     exportButton.getAttribute("data-export-format")
@@ -3024,16 +3173,16 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
 
-            // DOWNLOAD BACKUP
+            // DOWNLOAD BACKUP (ADMIN ONLY)
             if (event.target.closest("#download-backup-btn")) {
-                if (!isAdmin()) return showToast("Only administrators can download data backups.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can download data backups.", "error");
                 downloadDataBackup();
                 return;
             }
 
             // QR SCANNER START / STOP
             if (event.target.closest("#start-qr-scanner")) {
-                if (!isAdmin()) return showToast("Only administrators can scan attendance.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can scan attendance.", "error");
                 startQrScanner();
                 return;
             }
@@ -3104,7 +3253,7 @@ document.addEventListener("DOMContentLoaded", function () {
         // FILE INPUT HANDLERS (QR Image & JSON Restore)
         pageContent.addEventListener("change", function (event) {
             if (event.target.id === "qr-image-upload") {
-                if (!isAdmin()) return showToast("Only administrators can record attendance.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can record attendance.", "error");
                 const file = event.target.files[0];
                 if (file) {
                     scanQrImage(file);
@@ -3113,7 +3262,7 @@ document.addEventListener("DOMContentLoaded", function () {
             }
 
             if (event.target.id === "restore-backup-file") {
-                if (!isAdmin()) return showToast("Only administrators can restore backups.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can restore backups.", "error");
                 const file = event.target.files[0];
                 if (file) {
                     if (confirm("Restoring from backup will overwrite current system data. Continue?")) {
@@ -3133,7 +3282,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
             // SYSTEM SETTINGS
             if (event.target.id === "settings-form") {
-                if (!isAdmin()) return showToast("Only administrators can modify system settings.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can modify system settings.", "error");
 
                 const systemName = document.getElementById("setting-system-name").value.trim();
                 const systemType = document.getElementById("setting-system-type").value.trim();
@@ -3154,7 +3303,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
             // NOTIFICATION SETTINGS
             if (event.target.id === "notification-settings-form") {
-                if (!isAdmin()) return showToast("Only administrators can modify notification settings.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can modify notification settings.", "error");
 
                 const email = document.getElementById("notif-email").checked;
                 const sms = document.getElementById("notif-sms").checked;
@@ -3169,7 +3318,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
             // ADD AGENCY
             if (event.target.id === "agency-form") {
-                if (!isAdmin()) return showToast("Only administrators can add agencies.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can add agencies.", "error");
 
                 const name = document.getElementById("agency-name").value.trim();
                 const contactPerson = document.getElementById("agency-contact").value.trim();
@@ -3196,7 +3345,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
             // ADD GOVERNANCE RECORD
             if (event.target.id === "governance-form") {
-                if (!isAdmin()) return showToast("Only administrators can add governance records.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can add governance records.", "error");
 
                 const name = document.getElementById("governance-name").value.trim();
                 const description = document.getElementById("governance-description").value.trim();
@@ -3222,7 +3371,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
             // ADD ASSESSMENT RECORD
             if (event.target.id === "assessment-form") {
-                if (!isAdmin()) return showToast("Only administrators can add assessment records.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can add assessment records.", "error");
 
                 const participantIndex = document.getElementById("assessment-participant").value;
                 const training = document.getElementById("assessment-training").value;
@@ -3261,7 +3410,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
             // ADD COMPLETION RECORD
             if (event.target.id === "completion-form") {
-                if (!isAdmin()) return showToast("Only administrators can add completion records.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can add completion records.", "error");
 
                 const participantIndex = document.getElementById("completion-participant").value;
                 const training = document.getElementById("completion-training").value;
@@ -3295,7 +3444,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
             // ADD USER ACCOUNT
             if (event.target.id === "user-form") {
-                if (!isAdmin()) return showToast("Only administrators can create user accounts.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can create user accounts.", "error");
 
                 const name = document.getElementById("new-user-name").value.trim();
                 const email = document.getElementById("new-user-email").value.trim().toLowerCase();
@@ -3304,6 +3453,9 @@ document.addEventListener("DOMContentLoaded", function () {
 
                 if (!name || !email || !password || !role) {
                     return showToast("Please complete all user account fields.", "warning");
+                }
+                if (!isValidEmail(email)) {
+                    return showToast("Please enter a valid email address.", "warning");
                 }
                 if (password.length < 6) {
                     return showToast("Password must contain at least 6 characters.", "warning");
@@ -3328,8 +3480,8 @@ document.addEventListener("DOMContentLoaded", function () {
                 const name = document.getElementById("profile-name").value.trim();
                 const email = document.getElementById("profile-email").value.trim().toLowerCase();
 
-                if (!name || !email) {
-                    return showToast("Please enter your name and email address.", "warning");
+                if (!name || !email || !isValidEmail(email)) {
+                    return showToast("Please enter a valid name and email address.", "warning");
                 }
 
                 const oldEmail = (currentUser.email || "").toLowerCase();
@@ -3368,7 +3520,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
             // ADD TRAINING PROGRAM
             if (event.target.id === "program-form") {
-                if (!isAdmin()) return showToast("Only administrators can manage programs.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can manage programs.", "error");
 
                 const name = document.getElementById("program-name").value.trim();
                 const description = document.getElementById("program-description").value.trim();
@@ -3394,7 +3546,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
             // ADD TRAINING SCHEDULE
             if (event.target.id === "schedule-form") {
-                if (!isAdmin()) return showToast("Only administrators can manage schedules.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can manage schedules.", "error");
 
                 const program = document.getElementById("schedule-program").value;
                 const date = document.getElementById("schedule-date").value;
@@ -3416,7 +3568,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
 
-            // PARTICIPANT REGISTRATION
+            // PARTICIPANT REGISTRATION (Always starts as "Pending" until Admin approves)
             if (event.target.id === "registration-form") {
                 const name = document.getElementById("participant-name").value.trim();
                 const email = document.getElementById("participant-email").value.trim().toLowerCase();
@@ -3428,6 +3580,10 @@ document.addEventListener("DOMContentLoaded", function () {
                     return showToast("Please complete all registration fields.", "warning");
                 }
 
+                if (!isValidEmail(email)) {
+                    return showToast("Please enter a valid email address.", "warning");
+                }
+
                 if (!isAdmin() && email !== (currentUser?.email || "").toLowerCase()) {
                     return showToast("Please use the email address connected to your account.", "warning");
                 }
@@ -3436,38 +3592,33 @@ document.addEventListener("DOMContentLoaded", function () {
                     (p.email || "").toLowerCase() === email &&
                     p.program === program
                 )) {
-                    return showToast("This participant is already registered for this program.", "error");
+                    return showToast("This participant already has a registration for this program.", "error");
                 }
 
-                const newParticipant = {
+                const newRegistration = {
                     name,
                     email,
                     contact,
                     program,
                     agency,
-                    status: isAdmin() ? "Approved" : "Pending"
+                    status: "Pending"
                 };
 
-                registrations.push(newParticipant);
-                participants.push({ ...newParticipant });
+                registrations.push(newRegistration);
 
-                if (!saveData(STORAGE_KEYS.registrations, registrations) ||
-                    !saveData(STORAGE_KEYS.participants, participants)) {
+                if (!saveData(STORAGE_KEYS.registrations, registrations)) {
                     registrations.pop();
-                    participants.pop();
-                    saveData(STORAGE_KEYS.registrations, registrations);
-                    saveData(STORAGE_KEYS.participants, participants);
                     return;
                 }
 
                 showPage("registration");
-                showToast("Registration submitted successfully!", "success");
+                showToast("Registration submitted with Pending status. Awaiting Admin approval.", "success");
                 return;
             }
 
             // ADD ANNOUNCEMENT
             if (event.target.id === "announcement-form") {
-                if (!isAdmin()) return showToast("Only administrators can add announcements.", "error");
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can add announcements.", "error");
 
                 const title = document.getElementById("announcement-title").value.trim();
                 const message = document.getElementById("announcement-message").value.trim();
@@ -3496,7 +3647,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 }
 
                 renderNotificationBell();
-                showPage("notifications");
+                showPage("announcements");
                 showToast("Announcement posted!", "success");
                 return;
             }
