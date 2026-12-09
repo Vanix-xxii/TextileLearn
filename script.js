@@ -11,6 +11,7 @@ document.addEventListener("DOMContentLoaded", function () {
     const pageContent = document.getElementById("page-content");
     const authScreen = document.getElementById("auth-screen");
     const appContainer = document.getElementById("app-container");
+    const themeToggleBtn = document.getElementById("theme-toggle-btn");
     const headerUser = document.getElementById("header-user");
     const toastContainer = document.getElementById("toast-container");
     const appDialog = document.getElementById("app-dialog");
@@ -56,7 +57,8 @@ document.addEventListener("DOMContentLoaded", function () {
         currentUser: "textilelearn_current_user",
         systemSettings: "textilelearn_system_settings",
         notificationSettings: "textilelearn_notification_settings",
-        profilePhotos: "textilelearn_profile_photos"
+        profilePhotos: "textilelearn_profile_photos",
+        theme: "textilelearn_theme"
     };
 
     // These pages contain Admin-only management features.
@@ -72,6 +74,7 @@ document.addEventListener("DOMContentLoaded", function () {
     let activeDialogResolve = null;
     let attendanceProcessing = false;
     let notificationAudioContext = null;
+    let registrationStatusFilter = "";
 
     // --------------------------------------------------
     // MOBILE SIDEBAR CONTROLS
@@ -301,6 +304,47 @@ document.addEventListener("DOMContentLoaded", function () {
             toast.style.transition = "opacity 0.25s ease";
             setTimeout(() => toast.remove(), 250);
         }, 3200);
+    }
+
+    function setTheme(theme, persist = false) {
+        const selectedTheme = theme === "dark" ? "dark" : "light";
+        document.documentElement.dataset.theme = selectedTheme;
+
+        if (themeToggleBtn) {
+            const nextTheme = selectedTheme === "dark" ? "light" : "dark";
+            themeToggleBtn.setAttribute("aria-label", "Switch to " + nextTheme + " mode");
+            themeToggleBtn.setAttribute("title", "Switch to " + nextTheme + " mode");
+            themeToggleBtn.setAttribute("aria-pressed", String(selectedTheme === "dark"));
+        }
+
+        if (persist) {
+            try {
+                localStorage.setItem(STORAGE_KEYS.theme, selectedTheme);
+            } catch (error) {
+                console.error("Unable to save theme preference:", error);
+                showToast("Your theme preference could not be saved in this browser.", "error");
+            }
+        }
+
+        if (dashboardChartInstance) renderDashboardChart();
+    }
+
+    function loadThemePreference() {
+        try {
+            return localStorage.getItem(STORAGE_KEYS.theme) === "dark" ? "dark" : "light";
+        } catch (error) {
+            console.error("Unable to load theme preference:", error);
+            return "light";
+        }
+    }
+
+    setTheme(loadThemePreference());
+    if (themeToggleBtn) {
+        themeToggleBtn.addEventListener("click", function () {
+            const nextTheme =
+                document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+            setTheme(nextTheme, true);
+        });
     }
 
     function isAdmin(user = currentUser) {
@@ -1103,6 +1147,7 @@ document.addEventListener("DOMContentLoaded", function () {
         const attendanceCounts = programs.map(p =>
             visibleAttendance.filter(att => att.program === p.name).length
         );
+        const themeColors = getComputedStyle(document.documentElement);
 
         dashboardChartInstance = new Chart(canvas, {
             type: "bar",
@@ -1112,14 +1157,14 @@ document.addEventListener("DOMContentLoaded", function () {
                     {
                         label: "Approved Trainees",
                         data: labels.length ? enrolledCounts : [0],
-                        backgroundColor: "#526D82",
+                        backgroundColor: themeColors.getPropertyValue("--ocean-blue").trim(),
                         borderRadius: 6,
                         barPercentage: 0.55
                     },
                     {
                         label: "Attendance Recorded",
                         data: labels.length ? attendanceCounts : [0],
-                        backgroundColor: "#3978B8",
+                        backgroundColor: themeColors.getPropertyValue("--information").trim(),
                         borderRadius: 6,
                         barPercentage: 0.55
                     }
@@ -1132,7 +1177,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     legend: {
                         position: "bottom",
                         labels: {
-                            color: "#293B50",
+                            color: themeColors.getPropertyValue("--heading-navy").trim(),
                             font: { size: 12, weight: "600" },
                             usePointStyle: true,
                             padding: 16
@@ -1142,16 +1187,19 @@ document.addEventListener("DOMContentLoaded", function () {
                 scales: {
                     x: {
                         grid: { display: false },
-                        ticks: { color: "#526D82", font: { size: 11 } }
+                        ticks: {
+                            color: themeColors.getPropertyValue("--text-muted").trim(),
+                            font: { size: 11 }
+                        }
                     },
                     y: {
                         beginAtZero: true,
                         ticks: {
                             stepSize: 1,
-                            color: "#526D82",
+                            color: themeColors.getPropertyValue("--text-muted").trim(),
                             font: { size: 11 }
                         },
-                        grid: { color: "rgba(168, 182, 194, 0.55)" }
+                        grid: { color: themeColors.getPropertyValue("--border-light").trim() }
                     }
                 }
             }
@@ -1233,17 +1281,20 @@ document.addEventListener("DOMContentLoaded", function () {
         `).join("");
     }
 
-    function registrationRows() {
+    function registrationRows(statusFilter = "") {
         const indexed = registrations.map((item, idx) => ({ ...item, originalIndex: idx }));
-        const visibleRegistrations = isAdmin()
+        const visibleRegistrations = (isAdmin()
             ? indexed
             : indexed.filter(p =>
                 (p.email || "").toLowerCase() ===
                 (currentUser?.email || "").toLowerCase()
-            );
+            )).filter(p => !statusFilter || p.status === statusFilter);
 
         if (!visibleRegistrations.length) {
-            return `<tr><td colspan="${isAdmin() ? 6 : 5}">No registration requests found.</td></tr>`;
+            const emptyMessage = statusFilter === "Pending"
+                ? "No pending registration requests."
+                : "No registration requests found.";
+            return `<tr><td colspan="${isAdmin() ? 6 : 5}">${emptyMessage}</td></tr>`;
         }
 
         return visibleRegistrations.map(p => `
@@ -1756,7 +1807,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
                     <!-- MINIMAL STATISTIC CARDS -->
                     <div class="stats-grid">
-                        <div class="stat-card">
+                        <button type="button" class="stat-card stat-card-clickable" data-stat-nav="programs">
                             <div class="stat-info">
                                 <p>${isAdmin() ? "Active Programs" : "Available Programs"}</p>
                                 <h2>${programs.length}</h2>
@@ -1764,9 +1815,9 @@ document.addEventListener("DOMContentLoaded", function () {
                             <div class="stat-icon-box">
                                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
                             </div>
-                        </div>
+                        </button>
 
-                        <div class="stat-card">
+                        <button type="button" class="stat-card stat-card-clickable" data-stat-nav="${isAdmin() ? "participants" : "registration"}">
                             <div class="stat-info">
                                 <p>${isAdmin() ? "Registered Trainees" : "My Registrations"}</p>
                                 <h2>${isAdmin() ? participants.length : visibleRegistrations.length}</h2>
@@ -1774,9 +1825,9 @@ document.addEventListener("DOMContentLoaded", function () {
                             <div class="stat-icon-box">
                                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle></svg>
                             </div>
-                        </div>
+                        </button>
 
-                        <div class="stat-card">
+                        <button type="button" class="stat-card stat-card-clickable" data-stat-nav="registration" data-stat-filter="Pending">
                             <div class="stat-info">
                                 <p>${isAdmin() ? "Pending Requests" : "My Pending Requests"}</p>
                                 <h2>${visibleRegistrations.filter(r => r.status === "Pending").length}</h2>
@@ -1784,9 +1835,9 @@ document.addEventListener("DOMContentLoaded", function () {
                             <div class="stat-icon-box">
                                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
                             </div>
-                        </div>
+                        </button>
 
-                        <div class="stat-card">
+                        <button type="button" class="stat-card stat-card-clickable" data-stat-nav="attendance">
                             <div class="stat-info">
                                 <p>${isAdmin() ? "Attendance Records" : "My Attendance"}</p>
                                 <h2>${visibleAttendance.length}</h2>
@@ -1794,7 +1845,7 @@ document.addEventListener("DOMContentLoaded", function () {
                             <div class="stat-icon-box">
                                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
                             </div>
-                        </div>
+                        </button>
                     </div>
 
                     <!-- CHARTS & RECENT ACTIVITIES -->
@@ -2053,7 +2104,9 @@ document.addEventListener("DOMContentLoaded", function () {
                     </div>
 
                     <div class="content-card">
-                        <h3>${isAdmin() ? "Registration Requests & Approval" : "My Registration Status"}</h3>
+                        <h3>${registrationStatusFilter === "Pending"
+                            ? (isAdmin() ? "Pending Registration Requests" : "My Pending Requests")
+                            : (isAdmin() ? "Registration Requests & Approval" : "My Registration Status")}</h3>
                         <div class="table-wrapper">
                             <table>
                                 <thead>
@@ -2066,7 +2119,7 @@ document.addEventListener("DOMContentLoaded", function () {
                                         ${isAdmin() ? "<th>Actions</th>" : ""}
                                     </tr>
                                 </thead>
-                                <tbody>${registrationRows()}</tbody>
+                                <tbody>${registrationRows(registrationStatusFilter)}</tbody>
                             </table>
                         </div>
                     </div>
@@ -2754,7 +2807,7 @@ document.addEventListener("DOMContentLoaded", function () {
     // DISPLAY PAGE & ROUTE PROTECTION
     // --------------------------------------------------
 
-    function showPage(pageName) {
+    function showPage(pageName, statusFilter = "") {
         const cleanPage = String(pageName || "dashboard").replace(/^#/, "");
 
         if (!isAdmin() && ADMIN_ONLY_PAGES.has(cleanPage)) {
@@ -2766,6 +2819,8 @@ document.addEventListener("DOMContentLoaded", function () {
             return;
         }
 
+        registrationStatusFilter =
+            cleanPage === "registration" && statusFilter === "Pending" ? "Pending" : "";
         renderPage(cleanPage);
     }
 
@@ -3444,6 +3499,14 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
 
+            const statNav = event.target.closest("[data-stat-nav]");
+            if (statNav) {
+                const targetPage = statNav.getAttribute("data-stat-nav");
+                const statusFilter = statNav.getAttribute("data-stat-filter") || "";
+                if (targetPage) showPage(targetPage, statusFilter);
+                return;
+            }
+
             const programAction = event.target.closest("[data-program-action]");
             if (programAction) {
                 if (!isAdmin()) return showToast("Unauthorized: Only administrators can manage programs.", "error");
@@ -3789,7 +3852,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     return;
                 }
 
-                showPage("registration");
+                showPage("registration", registrationStatusFilter);
                 showToast("Registration marked as " + newStatus + ".", "success");
                 return;
             }
@@ -4828,7 +4891,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     return;
                 }
 
-                showPage("registration");
+                showPage("registration", registrationStatusFilter);
                 showToast("Registration submitted with Pending status. Awaiting Admin approval.", "success");
                 return;
             }
