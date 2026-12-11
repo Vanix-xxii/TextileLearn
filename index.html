@@ -18,11 +18,15 @@
 
     <!-- Chart.js for Dashboard Visual Reports -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+
+    <!-- Supabase browser client; frontend uses only the project publishable key. -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 
 <body>
     <!-- TOAST CONTAINER -->
     <div id="toast-container" class="toast-container" aria-live="polite"></div>
+    <div id="sync-status" class="sync-status" role="status" aria-live="polite" hidden></div>
     <dialog id="app-dialog" class="app-dialog" aria-labelledby="app-dialog-title" aria-describedby="app-dialog-description">
         <form id="app-dialog-form" method="dialog">
             <div class="app-dialog-content">
@@ -52,6 +56,7 @@
                 <h1>TextileLearn</h1>
                 <p>Training and Skills Management System</p>
             </div>
+            <p id="auth-status" class="auth-status" role="status" aria-live="polite" hidden></p>
 
             <!-- LOGIN FORM -->
             <form data-auth-view="login" id="login-form">
@@ -218,22 +223,34 @@
                 </div>
 
                 <div class="form-group">
-                    <label for="reset-password">New Password</label>
-                    <input
-                        type="password"
-                        id="reset-password"
-                        name="password"
-                        placeholder="Enter your new password (min. 6 chars)"
-                        minlength="6"
-                        required
-                    >
+                    <p class="auth-note">We will email you a secure password-reset link.</p>
                 </div>
 
-                <button type="submit" class="primary-button full-width">Reset Password</button>
+                <button type="submit" class="primary-button full-width">Send Reset Link</button>
 
                 <p class="auth-switch">
                     Remembered your password?
                     <a href="#" id="reset-back-login">Back to Sign In</a>
+                </p>
+            </form>
+
+            <form data-auth-view="update-password" id="update-password-form" hidden>
+                <h2>Choose a New Password</h2>
+                <p>Enter a new password for your account.</p>
+                <div class="form-group">
+                    <label for="recovery-password">New Password</label>
+                    <input
+                        type="password"
+                        id="recovery-password"
+                        name="password"
+                        minlength="6"
+                        autocomplete="new-password"
+                        required
+                    >
+                </div>
+                <button type="submit" class="primary-button full-width">Update Password</button>
+                <p class="auth-switch">
+                    <a href="#" id="update-back-login">Back to Sign In</a>
                 </p>
             </form>
         </div>

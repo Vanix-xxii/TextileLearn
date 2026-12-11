@@ -14,6 +14,7 @@ document.addEventListener("DOMContentLoaded", function () {
     const themeToggleBtn = document.getElementById("theme-toggle-btn");
     const headerUser = document.getElementById("header-user");
     const toastContainer = document.getElementById("toast-container");
+    const syncStatus = document.getElementById("sync-status");
     const appDialog = document.getElementById("app-dialog");
     const appDialogForm = document.getElementById("app-dialog-form");
     const appDialogTitle = document.getElementById("app-dialog-title");
@@ -61,6 +62,13 @@ document.addEventListener("DOMContentLoaded", function () {
         theme: "textilelearn_theme"
     };
 
+    const SUPABASE_URL = "https://wiyqqkjyadplttvlzxlj.supabase.co";
+    const SUPABASE_PUBLISHABLE_KEY = "sb_publishable_yUgcOalz7VWbCpLdorumIQ_AMMs-E9G";
+    const ADMIN_EMAIL = "jovan@gmail.com";
+    const supabaseClient = window.supabase && typeof window.supabase.createClient === "function"
+        ? window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY)
+        : null;
+
     // These pages contain Admin-only management features.
     const ADMIN_ONLY_PAGES = new Set([
         "reports",
@@ -68,6 +76,14 @@ document.addEventListener("DOMContentLoaded", function () {
     ]);
 
     let currentUser = null;
+    let currentSession = null;
+    let workspaceRefreshTimer = null;
+    let pendingSyncOperations = 0;
+    let sharedRecordSavePending = false;
+    let globalNotificationSettings = { email: true, sms: false, system: true };
+    let personalNotificationSettings = { sound: true };
+    const recordRowsByCollection = new Map();
+    const profilePhotoUrls = new Map();
     let qrScanner = null;
     let scannerLibraryLoading = null;
     let dashboardChartInstance = null;
@@ -100,7 +116,11 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     function getProfilePhoto(user) {
-        if (!user || !user.email) return "";
+        if (!user) return "";
+        if (user.id && profilePhotoUrls.has(user.id)) {
+            return profilePhotoUrls.get(user.id);
+        }
+        if (!user.email) return "";
         const photos = loadObjectData(STORAGE_KEYS.profilePhotos, {});
         const photo = photos[user.email.toLowerCase()];
         return typeof photo === "string" && photo.startsWith("data:image/jpeg;base64,")
@@ -165,28 +185,57 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     }
 
-    function saveProfilePhoto(photo) {
-        if (!currentUser || !currentUser.email) return false;
-        const photos = loadObjectData(STORAGE_KEYS.profilePhotos, {});
-        const email = currentUser.email.toLowerCase();
-        if (photo) {
-            photos[email] = photo;
-        } else {
-            delete photos[email];
+    async function refreshProfilePhoto(user) {
+        if (!supabaseClient || !user?.id) return;
+        const path = `${user.id}/profile.jpg`;
+        const storage = supabaseClient.storage.from("profile-photos");
+        const { data: files, error: listError } = await storage.list(user.id, {
+            limit: 100,
+            search: "profile.jpg"
+        });
+        if (listError) throw listError;
+        if (!(files || []).some(file => file.name === "profile.jpg")) {
+            profilePhotoUrls.set(user.id, "");
+            return;
         }
+        const { data, error } = await storage.createSignedUrl(path, 3600);
+        if (error) throw error;
+        profilePhotoUrls.set(user.id, data.signedUrl);
+    }
+
+    async function saveProfilePhoto(photo) {
+        if (!supabaseClient || !currentUser?.id) {
+            showToast("Sign in before changing your profile picture.", "error");
+            return false;
+        }
+        beginSync("Saving profile picture...");
         try {
-            if (Object.keys(photos).length) {
-                localStorage.setItem(STORAGE_KEYS.profilePhotos, JSON.stringify(photos));
+            const storage = supabaseClient.storage.from("profile-photos");
+            const path = `${currentUser.id}/profile.jpg`;
+            if (photo) {
+                const imageResponse = await fetch(photo);
+                if (!imageResponse.ok) throw new Error("The selected image could not be prepared for upload.");
+                const imageBlob = await imageResponse.blob();
+                const { error } = await storage.upload(path, imageBlob, {
+                    contentType: "image/jpeg",
+                    upsert: true
+                });
+                if (error) throw error;
+                await refreshProfilePhoto(currentUser);
             } else {
-                localStorage.removeItem(STORAGE_KEYS.profilePhotos);
+                const { error } = await storage.remove([path]);
+                if (error) throw error;
+                profilePhotoUrls.set(currentUser.id, "");
             }
             updateProfileMenu(currentUser);
             updateAvatar(document.getElementById("profile-photo-avatar"), currentUser);
             return true;
         } catch (error) {
             console.error("Unable to save profile picture:", error);
-            showToast("Your profile picture could not be saved in this browser.", "error");
+            showToast("Your profile picture could not be saved: " + error.message, "error");
             return false;
+        } finally {
+            endSync();
         }
     }
 
@@ -306,6 +355,21 @@ document.addEventListener("DOMContentLoaded", function () {
         }, 3200);
     }
 
+    function beginSync(message) {
+        pendingSyncOperations += 1;
+        if (syncStatus) {
+            syncStatus.textContent = message || "Saving shared data...";
+            syncStatus.hidden = false;
+        }
+    }
+
+    function endSync() {
+        pendingSyncOperations = Math.max(0, pendingSyncOperations - 1);
+        if (syncStatus && pendingSyncOperations === 0) {
+            syncStatus.hidden = true;
+        }
+    }
+
     function setTheme(theme, persist = false) {
         const selectedTheme = theme === "dark" ? "dark" : "light";
         document.documentElement.dataset.theme = selectedTheme;
@@ -348,8 +412,8 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     function isAdmin(user = currentUser) {
-        const role = String(user?.role || "").toLowerCase();
-        return role === "admin" || role === "administrator";
+        return String(user?.role || "") === "Admin" &&
+            String(user?.email || "").toLowerCase() === ADMIN_EMAIL;
     }
 
     function updateNavigationVisibility() {
@@ -388,39 +452,159 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     function saveData(key, value) {
-        try {
-            localStorage.setItem(key, JSON.stringify(value));
-            return true;
-        } catch (error) {
-            console.error("Unable to save data:", error);
-            showToast("Your changes could not be saved in this browser.", "error");
-            return false;
+        if (key === STORAGE_KEYS.systemSettings) {
+            return saveSystemSettings(value);
         }
+        if (key === STORAGE_KEYS.notificationSettings) {
+            return saveNotificationSettings(value);
+        }
+        if (key === STORAGE_KEYS.users || key === STORAGE_KEYS.currentUser) {
+            showToast("Account records can only be updated through the profile or user-management forms.", "error");
+            return Promise.resolve(false);
+        }
+        const collection = Object.keys(STORAGE_KEYS).find(name => STORAGE_KEYS[name] === key);
+        if (!collection || !Array.isArray(value)) {
+            showToast("This data cannot be saved to the TextileLearn database.", "error");
+            return Promise.resolve(false);
+        }
+        return saveDataBatch([[collection, value]]);
     }
 
-    function saveDataBatch(entries) {
-        const previousValues = entries.map(([key]) => localStorage.getItem(STORAGE_KEYS[key]));
+    function stableSerialize(value) {
+        if (Array.isArray(value)) {
+            return "[" + value.map(stableSerialize).join(",") + "]";
+        }
+        if (value && typeof value === "object") {
+            return "{" + Object.keys(value).sort().map(key =>
+                JSON.stringify(key) + ":" + stableSerialize(value[key])
+            ).join(",") + "}";
+        }
+        return JSON.stringify(value);
+    }
+
+    function getRecordPayload(record, collection) {
+        const payload = { ...record };
+        delete payload._cloudId;
+        delete payload._ownerId;
+        delete payload._createdBy;
+        if (collection === "announcements") delete payload.readBy;
+        return payload;
+    }
+
+    function createRecordId(record) {
+        if (record._cloudId) return String(record._cloudId);
+        if (record.id !== undefined && record.id !== null && String(record.id)) {
+            record._cloudId = String(record.id);
+        } else if (window.crypto?.randomUUID) {
+            record._cloudId = window.crypto.randomUUID();
+        } else {
+            record._cloudId = "record-" + Date.now().toString(36) +
+                Math.random().toString(36).slice(2);
+        }
+        return record._cloudId;
+    }
+
+    function getRecordOwnerId(record, collection, existingRow) {
+        if (existingRow?.owner_id) return existingRow.owner_id;
+        if (record._ownerId) return record._ownerId;
+        const privateCollections = new Set([
+            "participants", "registrations", "attendance", "assessments", "completions"
+        ]);
+        if (!privateCollections.has(collection)) return null;
+        const email = String(record.email || "").trim().toLowerCase();
+        if (!isAdmin()) return currentUser?.id || null;
+        const owner = users.find(user =>
+            String(user.email || "").trim().toLowerCase() === email
+        );
+        return owner?.id || null;
+    }
+
+    async function saveDataBatch(entries) {
+        if (!supabaseClient || !currentUser?.id || !Array.isArray(entries)) {
+            showToast("You must be signed in to save shared data.", "error");
+            return false;
+        }
+        if (sharedRecordSavePending) {
+            showToast("Another shared-data save is still in progress. Please try again.", "warning");
+            return false;
+        }
+
+        const updatedCollections = new Map();
+        for (const [collectionName, value] of entries) {
+            const collection = STORAGE_KEYS[collectionName] ? collectionName :
+                Object.keys(STORAGE_KEYS).find(name => STORAGE_KEYS[name] === collectionName);
+            if (!collection || !Array.isArray(value) ||
+                !recordRowsByCollection.has(collection)) {
+                showToast("The database collection is not available for this change.", "error");
+                return false;
+            }
+            updatedCollections.set(collection, value);
+        }
+
+        const rowsToWrite = [];
+        sharedRecordSavePending = true;
+        beginSync("Saving shared data...");
         try {
-            entries.forEach(([key, value]) => {
-                localStorage.setItem(STORAGE_KEYS[key], JSON.stringify(value));
-            });
-            return true;
-        } catch (error) {
-            try {
-                entries.forEach(([key], index) => {
-                    const previousValue = previousValues[index];
-                    if (previousValue === null) {
-                        localStorage.removeItem(STORAGE_KEYS[key]);
-                    } else {
-                        localStorage.setItem(STORAGE_KEYS[key], previousValue);
+            updatedCollections.forEach((records, collection) => {
+                const knownRows = recordRowsByCollection.get(collection);
+                const currentIds = new Set();
+                records.forEach(record => {
+                    if (!record || typeof record !== "object") {
+                        throw new Error("A record in " + collection + " is invalid.");
+                    }
+                    const recordId = createRecordId(record);
+                    currentIds.add(recordId);
+                    const existingRow = knownRows.get(recordId);
+                    const payload = getRecordPayload(record, collection);
+                    const ownerId = getRecordOwnerId(record, collection, existingRow);
+                    const createdBy = existingRow?.created_by || record._createdBy || currentUser.id;
+                    const row = {
+                        collection,
+                        record_id: recordId,
+                        payload,
+                        owner_id: ownerId,
+                        created_by: createdBy
+                    };
+                    if (!existingRow ||
+                        stableSerialize(existingRow.payload) !== stableSerialize(payload) ||
+                        existingRow.owner_id !== ownerId) {
+                        rowsToWrite.push(row);
                     }
                 });
-            } catch (rollbackError) {
-                console.error("Unable to roll back partially saved data:", rollbackError);
+
+                if (isAdmin()) {
+                    knownRows.forEach((existingRow, recordId) => {
+                        if (existingRow.payload?.__deleted || currentIds.has(recordId)) return;
+                        rowsToWrite.push({
+                            collection,
+                            record_id: recordId,
+                            payload: { ...existingRow.payload, __deleted: true },
+                            owner_id: existingRow.owner_id,
+                            created_by: existingRow.created_by
+                        });
+                    });
+                }
+            });
+
+            if (rowsToWrite.length) {
+                const { data, error } = await supabaseClient
+                    .from("app_records")
+                    .upsert(rowsToWrite, { onConflict: "collection,record_id" })
+                    .select("collection,record_id,payload,owner_id,created_by");
+                if (error) throw error;
+                (data || []).forEach(row => {
+                    const knownRows = recordRowsByCollection.get(row.collection);
+                    knownRows.set(row.record_id, row);
+                });
             }
-            console.error("Unable to save related data:", error);
-            showToast("Your changes could not be saved in this browser.", "error");
+            return true;
+        } catch (error) {
+            console.error("Unable to save shared data:", error);
+            showToast("Your changes could not be saved to Supabase: " + error.message, "error");
             return false;
+        } finally {
+            sharedRecordSavePending = false;
+            endSync();
         }
     }
 
@@ -428,88 +612,286 @@ document.addEventListener("DOMContentLoaded", function () {
         target.splice(0, target.length, ...source);
     }
 
-    function saveUserIdentityChange(userIndex, oldEmail, updatedUser) {
-        const collections = [
-            ["users", users],
-            ["participants", participants],
-            ["registrations", registrations],
-            ["attendance", attendanceRecords],
-            ["assessments", assessments],
-            ["completions", completionRecords],
-            ["announcements", announcements]
-        ];
-        const snapshots = collections.map(([, records]) =>
-            JSON.parse(JSON.stringify(records))
-        );
-        const previousCurrentUser = currentUser ? { ...currentUser } : null;
-        const updateCurrentUser = currentUser &&
-            (currentUser.email || "").toLowerCase() === oldEmail;
-        const updatedEmail = (updatedUser.email || "").toLowerCase();
-        const profilePhotos = loadObjectData(STORAGE_KEYS.profilePhotos, {});
-        const migrateProfilePhoto = oldEmail !== updatedEmail &&
-            Object.prototype.hasOwnProperty.call(profilePhotos, oldEmail);
-
-        users[userIndex] = { ...updatedUser };
-        if (migrateProfilePhoto) {
-            profilePhotos[updatedEmail] = profilePhotos[oldEmail];
-            delete profilePhotos[oldEmail];
-        }
-        collections.slice(1, -1).forEach(([, records]) => {
-            records.forEach(record => {
-                if ((record.email || "").toLowerCase() !== oldEmail) return;
-                record.email = updatedUser.email;
-                if (Object.prototype.hasOwnProperty.call(record, "name")) {
-                    record.name = updatedUser.name;
-                }
-                if (Object.prototype.hasOwnProperty.call(record, "participant")) {
-                    record.participant = updatedUser.name;
-                }
+    async function fetchAllRows(table, columns, orderColumns) {
+        const allRows = [];
+        const pageSize = 1000;
+        for (let offset = 0; ; offset += pageSize) {
+            let request = supabaseClient.from(table).select(columns);
+            orderColumns.forEach(column => {
+                request = request.order(column);
             });
-        });
-        announcements.forEach(announcement => {
-            if (!Array.isArray(announcement.readBy)) return;
-            announcement.readBy = announcement.readBy.map(email =>
-                String(email).toLowerCase() === oldEmail ? updatedUser.email : email
-            );
-        });
-
-        if (updateCurrentUser) currentUser = { ...updatedUser };
-
-        const entries = collections.map(([key, records]) => [key, records]);
-        if (migrateProfilePhoto) entries.push(["profilePhotos", profilePhotos]);
-        if (updateCurrentUser) entries.push(["currentUser", currentUser]);
-        if (!saveDataBatch(entries)) {
-            collections.forEach(([, records], index) =>
-                replaceArrayContents(records, snapshots[index])
-            );
-            currentUser = previousCurrentUser;
-            return false;
+            const { data, error } = await request.range(offset, offset + pageSize - 1);
+            if (error) throw error;
+            allRows.push(...(data || []));
+            if (!data || data.length < pageSize) break;
         }
-
-        if (updateCurrentUser) {
-            if (headerUser) headerUser.textContent = currentUser.name + " (" + currentUser.role + ")";
-            updateProfileMenu(currentUser);
-            updateNavigationVisibility();
-        }
-        return true;
+        return allRows;
     }
 
-    function loadSystemSettings() {
-        return loadObjectData(STORAGE_KEYS.systemSettings, {
-            systemName: "TextileLearn",
-            systemType: "Training and Skills Management System",
-            project: "Enterprise Training Initiative",
-            version: "1.0"
+    function profileFromRow(profile) {
+        return {
+            id: profile.id,
+            name: profile.full_name || "",
+            email: profile.email,
+            contact: profile.contact || "",
+            role: profile.role,
+            status: profile.status
+        };
+    }
+
+    async function loadSupabaseWorkspace(session) {
+        if (!supabaseClient || !session?.user?.id) {
+            throw new Error("A valid Supabase session is required.");
+        }
+        const { data: profile, error: profileError } = await supabaseClient
+            .from("profiles")
+            .select("id,email,full_name,contact,role,status")
+            .eq("id", session.user.id)
+            .maybeSingle();
+        if (profileError) throw profileError;
+        if (!profile || profile.status !== "Active") {
+            throw new Error("This account is inactive or its TextileLearn profile is unavailable.");
+        }
+        const normalizedEmail = String(profile.email || "").toLowerCase();
+        if ((normalizedEmail === ADMIN_EMAIL && profile.role !== "Admin") ||
+            (normalizedEmail !== ADMIN_EMAIL && profile.role !== "User")) {
+            throw new Error("This account does not match the permitted TextileLearn role.");
+        }
+
+        const [profileRows, appRows, settingRows, preferenceResult, readRows] = await Promise.all([
+            fetchAllRows("profiles", "id,email,full_name,contact,role,status", ["email", "id"]),
+            fetchAllRows("app_records", "collection,record_id,payload,owner_id,created_by", ["collection", "record_id"]),
+            fetchAllRows("system_settings", "setting_key,setting_value", ["setting_key"]),
+            supabaseClient.from("user_preferences")
+                .select("notification_settings")
+                .eq("user_id", session.user.id)
+                .maybeSingle(),
+            supabaseClient.from("announcement_reads")
+                .select("announcement_id")
+                .eq("user_id", session.user.id)
+        ]);
+        if (preferenceResult.error) throw preferenceResult.error;
+        if (readRows.error) throw readRows.error;
+
+        const readIds = new Set((readRows.data || []).map(row => String(row.announcement_id)));
+        const collections = {
+            programs: [], participants: [], registrations: [], attendance: [],
+            schedules: [], announcements: [], agencies: [], governance: [],
+            assessments: [], completions: []
+        };
+        Object.keys(collections).forEach(collection => {
+            recordRowsByCollection.set(collection, new Map());
         });
+
+        (appRows || []).forEach(row => {
+            const collectionRows = recordRowsByCollection.get(row.collection);
+            if (!collectionRows) return;
+            const normalizedRow = {
+                collection: row.collection,
+                record_id: row.record_id,
+                payload: row.payload || {},
+                owner_id: row.owner_id,
+                created_by: row.created_by
+            };
+            collectionRows.set(row.record_id, normalizedRow);
+            if (normalizedRow.payload.__deleted === true) return;
+            const record = {
+                ...normalizedRow.payload,
+                _cloudId: row.record_id,
+                _ownerId: row.owner_id,
+                _createdBy: row.created_by
+            };
+            if (row.collection === "announcements") {
+                if (!record.id) record.id = row.record_id;
+                record.readBy = readIds.has(String(record.id || row.record_id))
+                    ? [normalizedEmail]
+                    : [];
+                if (!record.date) record.date = "Recent";
+            }
+            collections[row.collection].push(record);
+        });
+
+        const profiles = (profileRows || []).map(profileFromRow);
+        const settingsByKey = new Map((settingRows || []).map(row => [row.setting_key, row.setting_value]));
+        currentSession = session;
+        currentUser = profileFromRow(profile);
+        replaceArrayContents(programs, collections.programs);
+        replaceArrayContents(participants, collections.participants);
+        replaceArrayContents(registrations, collections.registrations);
+        replaceArrayContents(attendanceRecords, collections.attendance);
+        replaceArrayContents(schedules, collections.schedules);
+        replaceArrayContents(announcements, collections.announcements);
+        replaceArrayContents(agencies, collections.agencies);
+        replaceArrayContents(governanceRecords, collections.governance);
+        replaceArrayContents(assessments, collections.assessments);
+        replaceArrayContents(completionRecords, collections.completions);
+        replaceArrayContents(users, profiles);
+        systemSettingsCache = settingsByKey.get("branding") || { ...DEFAULT_SYSTEM_SETTINGS };
+        globalNotificationSettings = {
+            ...DEFAULT_GLOBAL_NOTIFICATION_SETTINGS,
+            ...(settingsByKey.get("notifications") || {})
+        };
+        personalNotificationSettings = {
+            sound: preferenceResult.data?.notification_settings?.sound !== false
+        };
+        try {
+            await refreshProfilePhoto(currentUser);
+        } catch (error) {
+            console.error("Unable to load profile picture:", error);
+            showToast("Your profile picture could not be loaded: " + error.message, "error");
+        }
+        updateNavigationVisibility();
+        updateProfileMenu(currentUser);
+        if (headerUser) headerUser.textContent = currentUser.name + " (" + currentUser.role + ")";
+        applyBranding();
+        renderNotificationBell();
+    }
+
+    async function saveSystemSettings(value) {
+        if (!supabaseClient || !currentUser?.id || !isAdmin()) {
+            showToast("Only the designated Admin can update system settings.", "error");
+            return false;
+        }
+        beginSync("Saving system settings...");
+        try {
+            const { error } = await supabaseClient.from("system_settings").upsert({
+                setting_key: "branding",
+                setting_value: value,
+                updated_by: currentUser.id
+            }, { onConflict: "setting_key" });
+            if (error) throw error;
+            systemSettingsCache = { ...value };
+            return true;
+        } catch (error) {
+            console.error("Unable to save system settings:", error);
+            showToast("System settings could not be saved to Supabase: " + error.message, "error");
+            return false;
+        } finally {
+            endSync();
+        }
+    }
+
+    async function saveNotificationSettings(value) {
+        if (!supabaseClient || !currentUser?.id) {
+            showToast("You must be signed in to save notification settings.", "error");
+            return false;
+        }
+        beginSync("Saving notification preferences...");
+        try {
+            const globalChanged = isAdmin() &&
+                ["email", "sms", "system"].some(key =>
+                    Boolean(value[key]) !== Boolean(globalNotificationSettings[key])
+                );
+            const personalChanged =
+                Boolean(value.sound) !== Boolean(personalNotificationSettings.sound);
+            if (globalChanged) {
+                const { error } = await supabaseClient.from("system_settings").upsert({
+                    setting_key: "notifications",
+                    setting_value: {
+                        email: Boolean(value.email),
+                        sms: Boolean(value.sms),
+                        system: Boolean(value.system)
+                    },
+                    updated_by: currentUser.id
+                }, { onConflict: "setting_key" });
+                if (error) throw error;
+                globalNotificationSettings = {
+                    email: Boolean(value.email),
+                    sms: Boolean(value.sms),
+                    system: Boolean(value.system)
+                };
+            }
+            if (personalChanged) {
+                const preferences = { sound: Boolean(value.sound) };
+                const { error: preferenceError } = await supabaseClient.from("user_preferences").upsert({
+                    user_id: currentUser.id,
+                    notification_settings: preferences
+                }, { onConflict: "user_id" });
+                if (preferenceError) throw preferenceError;
+                personalNotificationSettings = preferences;
+            }
+            return true;
+        } catch (error) {
+            console.error("Unable to save notification settings:", error);
+            showToast("Notification settings could not be saved to Supabase: " + error.message, "error");
+            return false;
+        } finally {
+            endSync();
+        }
+    }
+
+    async function updateProfileRecord(profileId, values) {
+        if (!supabaseClient || !currentUser?.id || !profileId) return false;
+        beginSync("Saving profile...");
+        try {
+            const { data, error } = await supabaseClient.from("profiles")
+                .update({ full_name: values.name, contact: values.contact || null })
+                .eq("id", profileId)
+                .select("id,email,full_name,contact,role,status")
+                .single();
+            if (error) throw error;
+            const updated = profileFromRow(data);
+            const index = users.findIndex(user => user.id === updated.id);
+            if (index >= 0) users[index] = updated;
+            if (currentUser.id === updated.id) {
+                currentUser = updated;
+                updateProfileMenu(currentUser);
+                if (headerUser) headerUser.textContent = currentUser.name + " (" + currentUser.role + ")";
+            }
+            return true;
+        } catch (error) {
+            console.error("Unable to update account profile:", error);
+            showToast("Profile details could not be saved to Supabase: " + error.message, "error");
+            return false;
+        } finally {
+            endSync();
+        }
+    }
+
+    async function updateProfileStatus(profile, status) {
+        if (!supabaseClient || !currentUser?.id || !isAdmin() || !profile?.id) {
+            showToast("Only the designated Admin can update account status.", "error");
+            return false;
+        }
+        beginSync("Updating account status...");
+        try {
+            const { data, error } = await supabaseClient.from("profiles")
+                .update({ status })
+                .eq("id", profile.id)
+                .select("id,email,full_name,contact,role,status")
+                .single();
+            if (error) throw error;
+            const index = users.findIndex(user => user.id === profile.id);
+            if (index >= 0) users[index] = profileFromRow(data);
+            return true;
+        } catch (error) {
+            console.error("Unable to update account status:", error);
+            showToast("Account status could not be saved to Supabase: " + error.message, "error");
+            return false;
+        } finally {
+            endSync();
+        }
+    }
+
+    const DEFAULT_SYSTEM_SETTINGS = {
+        systemName: "TextileLearn",
+        systemType: "Training and Skills Management System",
+        project: "Enterprise Training Initiative",
+        version: "1.0"
+    };
+    const DEFAULT_GLOBAL_NOTIFICATION_SETTINGS = { email: true, sms: false, system: true };
+    let systemSettingsCache = { ...DEFAULT_SYSTEM_SETTINGS };
+
+    function loadSystemSettings() {
+        return { ...systemSettingsCache };
     }
 
     function loadNotificationSettings() {
         return {
-            email: true,
-            sms: false,
-            system: true,
+            ...DEFAULT_GLOBAL_NOTIFICATION_SETTINGS,
+            ...globalNotificationSettings,
             sound: true,
-            ...loadObjectData(STORAGE_KEYS.notificationSettings, {})
+            ...personalNotificationSettings
         };
     }
 
@@ -610,7 +992,7 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     }
 
-    function showUserProfileDialog(user) {
+    async function showUserProfileDialog(user) {
         if (!isAdmin()) {
             showToast("Unauthorized: Only administrators can view other user profiles.", "error");
             return;
@@ -620,6 +1002,14 @@ document.addEventListener("DOMContentLoaded", function () {
             return;
         }
 
+        if (user.id && !profilePhotoUrls.has(user.id)) {
+            try {
+                await refreshProfilePhoto(user);
+            } catch (error) {
+                console.error("Unable to load user profile picture:", error);
+                showToast("User profile picture could not be loaded: " + error.message, "error");
+            }
+        }
         const photo = getProfilePhoto(user);
         const avatar = photo
             ? `<img src="${escapeHTML(photo)}" alt="">`
@@ -724,174 +1114,17 @@ document.addEventListener("DOMContentLoaded", function () {
     // LOAD SYSTEM DATA
     // --------------------------------------------------
 
-    const programs = loadSavedData(STORAGE_KEYS.programs, [
-        {
-            name: "Textile Basics",
-            description: "Introduction to textile production",
-            duration: "3 Days"
-        },
-        {
-            name: "Natural Fibers Workshop",
-            description: "Study of natural textile fibers",
-            duration: "2 Days"
-        },
-        {
-            name: "Fabric Quality Essentials",
-            description: "Fabric inspection and quality control",
-            duration: "5 Days"
-        }
-    ]);
-
-    const participants = loadSavedData(STORAGE_KEYS.participants, [
-        {
-            name: "Juan Dela Cruz",
-            email: "juan@example.com",
-            contact: "09123456789",
-            program: "Textile Basics",
-            agency: "Sample Agency 1",
-            status: "Approved"
-        },
-        {
-            name: "Maria Santos",
-            email: "maria@example.com",
-            contact: "09987654321",
-            program: "Natural Fibers Workshop",
-            agency: "Sample Agency 2",
-            status: "Approved"
-        }
-    ]);
-
-    const registrations = loadSavedData(STORAGE_KEYS.registrations, []);
-
-    const schedules = loadSavedData(STORAGE_KEYS.schedules, [
-        {
-            program: "Textile Basics",
-            date: "2026-11-15",
-            time: "08:00",
-            venue: "Training Room 1"
-        },
-        {
-            program: "Natural Fibers Workshop",
-            date: "2026-11-20",
-            time: "09:00",
-            venue: "Training Room 2"
-        },
-        {
-            program: "Fabric Quality Essentials",
-            date: "2026-11-25",
-            time: "08:30",
-            venue: "Laboratory 1"
-        }
-    ]);
-
-    const attendanceRecords = loadSavedData(STORAGE_KEYS.attendance, []);
-
-    const announcements = loadSavedData(STORAGE_KEYS.announcements, [
-        {
-            id: "notif-1",
-            title: "Upcoming Textile Basics Training",
-            message: "Training is scheduled for November 15, 2026.",
-            date: "Nov 10, 2026",
-            readBy: []
-        },
-        {
-            id: "notif-2",
-            title: "Registration Reminder",
-            message: "Participants are reminded to complete their registration details.",
-            date: "Nov 12, 2026",
-            readBy: []
-        },
-        {
-            id: "notif-3",
-            title: "Training Evaluation",
-            message: "Please complete the evaluation after attending a training program.",
-            date: "Nov 18, 2026",
-            readBy: []
-        }
-    ]);
-
-    // Normalize existing announcements to ensure read tracking fields exist
-    announcements.forEach((item, idx) => {
-        if (!item.id) item.id = "notif-" + idx + "-" + Date.now();
-        if (!Array.isArray(item.readBy)) item.readBy = [];
-        if (!item.date) item.date = "Recent";
-    });
-
-    const agencies = loadSavedData(STORAGE_KEYS.agencies, [
-        {
-            name: "Sample Agency 1",
-            contactPerson: "Alex Cruz",
-            email: "agency1@example.com",
-            status: "Active"
-        },
-        {
-            name: "Sample Agency 2",
-            contactPerson: "Sam Reyes",
-            email: "agency2@example.com",
-            status: "Active"
-        }
-    ]);
-
-    const governanceRecords = loadSavedData(STORAGE_KEYS.governance, [
-        {
-            name: "Training Policy",
-            description: "Training program guidelines",
-            status: "Active"
-        },
-        {
-            name: "Program Guidelines",
-            description: "Program implementation procedures",
-            status: "Active"
-        },
-        {
-            name: "Evaluation Guidelines",
-            description: "Training assessment procedures",
-            status: "For Review"
-        }
-    ]);
-
-    const assessments = loadSavedData(STORAGE_KEYS.assessments, [
-        {
-            participant: "Juan Dela Cruz",
-            email: "juan@example.com",
-            training: "Textile Basics",
-            score: 90,
-            result: "Passed"
-        },
-        {
-            participant: "Maria Santos",
-            email: "maria@example.com",
-            training: "Natural Fibers Workshop",
-            score: 85,
-            result: "Passed"
-        },
-        {
-            participant: "Pedro Reyes",
-            email: "",
-            training: "Textile Basics",
-            score: "",
-            result: "Not Evaluated"
-        }
-    ]);
-
-    const completionRecords = loadSavedData(STORAGE_KEYS.completions, [
-        {
-            participant: "Juan Dela Cruz",
-            email: "juan@example.com",
-            training: "Textile Basics",
-            completionDate: "2026-10-20",
-            status: "Completed"
-        },
-        {
-            participant: "Maria Santos",
-            email: "maria@example.com",
-            training: "Natural Fibers Workshop",
-            completionDate: "2026-10-25",
-            status: "Completed"
-        }
-    ]);
-
-    const users = loadSavedData(STORAGE_KEYS.users, []);
+    let programs = [];
+    let participants = [];
+    let registrations = [];
+    let schedules = [];
+    let attendanceRecords = [];
+    let announcements = [];
+    let agencies = [];
+    let governanceRecords = [];
+    let assessments = [];
+    let completionRecords = [];
+    let users = [];
 
     function getUserContact(user) {
         const accountContact = String(user?.contact || "").trim();
@@ -918,34 +1151,57 @@ document.addEventListener("DOMContentLoaded", function () {
         return Array.isArray(item.readBy) && item.readBy.includes(email);
     }
 
-    function markNotificationAsRead(index) {
+    async function markNotificationAsRead(index) {
         const email = (currentUser?.email || "").toLowerCase();
         const item = announcements[index];
-        if (!email || !item) return;
-
-        if (!Array.isArray(item.readBy)) item.readBy = [];
-        if (!item.readBy.includes(email)) {
+        if (!email || !currentUser?.id || !item) return false;
+        if (isNotificationRead(item)) return true;
+        beginSync("Updating notification status...");
+        try {
+            const { error } = await supabaseClient.from("announcement_reads").upsert({
+                user_id: currentUser.id,
+                announcement_id: String(item.id)
+            }, { onConflict: "user_id,announcement_id" });
+            if (error) throw error;
+            if (!Array.isArray(item.readBy)) item.readBy = [];
             item.readBy.push(email);
-            saveData(STORAGE_KEYS.announcements, announcements);
             renderNotificationBell();
+            return true;
+        } catch (error) {
+            console.error("Unable to mark announcement as read:", error);
+            showToast("Notification status could not be saved: " + error.message, "error");
+            return false;
+        } finally {
+            endSync();
         }
     }
 
-    function markAllNotificationsAsRead() {
+    async function markAllNotificationsAsRead() {
         const email = (currentUser?.email || "").toLowerCase();
-        if (!email) return;
-
-        let updated = false;
-        announcements.forEach(item => {
-            if (!Array.isArray(item.readBy)) item.readBy = [];
-            if (!item.readBy.includes(email)) {
-                item.readBy.push(email);
-                updated = true;
+        if (!email || !currentUser?.id) return;
+        const unread = announcements.filter(item => !isNotificationRead(item));
+        if (unread.length) {
+            beginSync("Updating notification status...");
+            try {
+                const { error } = await supabaseClient.from("announcement_reads").upsert(
+                    unread.map(item => ({
+                        user_id: currentUser.id,
+                        announcement_id: String(item.id)
+                    })),
+                    { onConflict: "user_id,announcement_id" }
+                );
+                if (error) throw error;
+            } catch (error) {
+                console.error("Unable to mark announcements as read:", error);
+                showToast("Notification status could not be saved: " + error.message, "error");
+                return;
+            } finally {
+                endSync();
             }
-        });
-
-        if (updated) {
-            saveData(STORAGE_KEYS.announcements, announcements);
+            unread.forEach(item => {
+                if (!Array.isArray(item.readBy)) item.readBy = [];
+                item.readBy.push(email);
+            });
             renderNotificationBell();
             if (document.getElementById("announcement-list")) {
                 showPage("announcements");
@@ -1084,9 +1340,9 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     if (markAllReadBtn) {
-        markAllReadBtn.addEventListener("click", function (event) {
+        markAllReadBtn.addEventListener("click", async function (event) {
             event.stopPropagation();
-            markAllNotificationsAsRead();
+            await markAllNotificationsAsRead();
         });
     }
 
@@ -1099,11 +1355,11 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     if (notificationDropdownList) {
-        notificationDropdownList.addEventListener("click", function (event) {
+        notificationDropdownList.addEventListener("click", async function (event) {
             const itemEl = event.target.closest("[data-notif-index]");
             if (!itemEl) return;
             const idx = Number(itemEl.getAttribute("data-notif-index"));
-            markNotificationAsRead(idx);
+            await markNotificationAsRead(idx);
             toggleNotificationDropdown(true);
             showPage("announcements");
         });
@@ -1670,66 +1926,285 @@ document.addEventListener("DOMContentLoaded", function () {
     // BACKUP & RESTORE
     // --------------------------------------------------
 
-    function downloadDataBackup() {
-        const backupData = {
-            programs: loadSavedData(STORAGE_KEYS.programs, []),
-            participants: loadSavedData(STORAGE_KEYS.participants, []),
-            registrations: loadSavedData(STORAGE_KEYS.registrations, []),
-            attendance: loadSavedData(STORAGE_KEYS.attendance, []),
-            schedules: loadSavedData(STORAGE_KEYS.schedules, []),
-            announcements: loadSavedData(STORAGE_KEYS.announcements, []),
-            users: loadSavedData(STORAGE_KEYS.users, []),
-            agencies: loadSavedData(STORAGE_KEYS.agencies, []),
-            governance: loadSavedData(STORAGE_KEYS.governance, []),
-            assessments: loadSavedData(STORAGE_KEYS.assessments, []),
-            completions: loadSavedData(STORAGE_KEYS.completions, []),
-            profilePhotos: loadObjectData(STORAGE_KEYS.profilePhotos, {}),
-            systemSettings: loadSystemSettings(),
-            notificationSettings: loadNotificationSettings(),
-            backupDate: new Date().toISOString()
-        };
+    function sanitizeBackupValue(value) {
+        const sensitiveKeyPattern = /password|passwd|passphrase|passcode|credential|secret|token|qr.?code|qr.?payload|api.?key|access.?key|signing.?key|private.?key|authorization|bearer|jwt|cookie|session|current.?user|verification.?code|recovery.?code|reset.?code|one.?time.?code|otp|(?:^|[^a-z])pin(?:$|[^a-z])|pin(?:code|number)/i;
 
-        const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(backupData, null, 2));
-        const downloadAnchor = document.createElement("a");
-        downloadAnchor.setAttribute("href", dataStr);
-        downloadAnchor.setAttribute("download", "textilelearn_backup_" + new Date().toISOString().slice(0, 10) + ".json");
-        document.body.appendChild(downloadAnchor);
-        downloadAnchor.click();
-        downloadAnchor.remove();
-        showToast("System backup downloaded.", "success");
+        if (Array.isArray(value)) {
+            return value.map(sanitizeBackupValue);
+        }
+
+        if (value && typeof value === "object") {
+            return Object.keys(value).reduce((sanitized, key) => {
+                if (!sensitiveKeyPattern.test(key) &&
+                    !["_cloudId", "_ownerId", "_createdBy"].includes(key)) {
+                    sanitized[key] = sanitizeBackupValue(value[key]);
+                }
+                return sanitized;
+            }, {});
+        }
+
+        return value;
     }
 
-    function restoreDataBackup(file) {
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = function (e) {
-            try {
-                const backup = JSON.parse(e.target.result);
-                if (!backup || typeof backup !== "object") {
-                    throw new Error("Invalid backup file format.");
-                }
+    async function mergeRecordsToCloud(entries) {
+        if (!isAdmin() || !supabaseClient || !currentUser?.id) {
+            throw new Error("Only the designated Admin can import shared records.");
+        }
+        const rowsToInsert = [];
+        let skipped = 0;
+        let unownedPrivate = 0;
+        const privateCollections = new Set([
+            "participants", "registrations", "attendance", "assessments", "completions"
+        ]);
 
-                const keysToRestore = [
-                    "programs", "participants", "registrations", "attendance",
-                    "schedules", "announcements", "users", "agencies",
-                    "governance", "assessments", "completions", "profilePhotos",
-                    "systemSettings", "notificationSettings"
-                ];
-
-                keysToRestore.forEach(k => {
-                    if (backup[k] !== undefined) {
-                        localStorage.setItem(STORAGE_KEYS[k], JSON.stringify(backup[k]));
-                    }
-                });
-
-                alert("Data backup restored successfully! The application will now reload.");
-                window.location.reload();
-            } catch (error) {
-                console.error("Restore error:", error);
-                showToast("Failed to restore backup: " + error.message, "error");
+        entries.forEach(([collection, records]) => {
+            const existingRows = recordRowsByCollection.get(collection);
+            if (!existingRows || !Array.isArray(records)) {
+                throw new Error("Invalid record collection: " + collection);
             }
-        };
-        reader.readAsText(file);
+            const duplicateCounts = new Map();
+            existingRows.forEach(existingRow => {
+                const existingPayload = { ...existingRow.payload };
+                delete existingPayload.__deleted;
+                const signature = stableSerialize(existingPayload);
+                duplicateCounts.set(signature, (duplicateCounts.get(signature) || 0) + 1);
+            });
+            records.forEach(sourceRecord => {
+                if (!sourceRecord || typeof sourceRecord !== "object" || Array.isArray(sourceRecord)) {
+                    throw new Error("The " + collection + " collection contains an invalid record.");
+                }
+                const record = { ...sourceRecord };
+                const payload = getRecordPayload(record, collection);
+                const signature = stableSerialize(payload);
+                const matchingExisting = duplicateCounts.get(signature) || 0;
+                if (matchingExisting > 0) {
+                    duplicateCounts.set(signature, matchingExisting - 1);
+                    skipped += 1;
+                    return;
+                }
+                const ownerId = getRecordOwnerId(record, collection, null);
+                if (privateCollections.has(collection) && !ownerId) unownedPrivate += 1;
+                const recordId = "import-" + (window.crypto?.randomUUID
+                    ? window.crypto.randomUUID()
+                    : Date.now().toString(36) + Math.random().toString(36).slice(2));
+                rowsToInsert.push({
+                    collection,
+                    record_id: recordId,
+                    payload,
+                    owner_id: ownerId,
+                    created_by: currentUser.id
+                });
+            });
+        });
+
+        if (!rowsToInsert.length) {
+            return { inserted: 0, skipped, unownedPrivate };
+        }
+        if (sharedRecordSavePending) {
+            throw new Error("Another shared-data save is in progress. Please retry the import.");
+        }
+        sharedRecordSavePending = true;
+        beginSync("Merging records into Supabase...");
+        let inserted = 0;
+        try {
+            for (let offset = 0; offset < rowsToInsert.length; offset += 250) {
+                const batch = rowsToInsert.slice(offset, offset + 250);
+                const { data, error } = await supabaseClient.from("app_records")
+                    .insert(batch)
+                    .select("collection,record_id,payload,owner_id,created_by");
+                if (error) throw error;
+                inserted += data?.length || batch.length;
+                (data || []).forEach(row => {
+                    recordRowsByCollection.get(row.collection).set(row.record_id, row);
+                });
+            }
+            await loadSupabaseWorkspace(currentSession);
+            return { inserted, skipped, unownedPrivate };
+        } catch (error) {
+            if (inserted) {
+                try {
+                    await loadSupabaseWorkspace(currentSession);
+                } catch (refreshError) {
+                    console.error("Unable to refresh after a partial import:", refreshError);
+                }
+                if (inserted === rowsToInsert.length) {
+                    throw new Error(`All ${inserted} record(s) were inserted, but the workspace could not be refreshed: ${error.message}`);
+                }
+                throw new Error(`Partial import: ${inserted} record(s) were inserted before the error: ${error.message}`);
+            }
+            throw error;
+        } finally {
+            sharedRecordSavePending = false;
+            endSync();
+        }
+    }
+
+    async function importLegacyLocalData() {
+        const collectionKeys = [
+            "programs", "participants", "registrations", "attendance", "schedules",
+            "announcements", "agencies", "governance", "assessments", "completions"
+        ];
+        const entries = collectionKeys.map(collection => [
+            collection,
+            loadSavedData(STORAGE_KEYS[collection], [])
+        ]);
+        const result = await mergeRecordsToCloud(entries);
+        let photoResult = { uploaded: 0, skipped: 0 };
+        let photoError = null;
+        try {
+            photoResult = await importLegacyProfilePhotos();
+        } catch (error) {
+            photoError = error;
+            console.error("Profile photo import failed after record merge:", error);
+        }
+        const suffix = result.unownedPrivate
+            ? ` ${result.unownedPrivate} private record(s) had no matching profile and remain Admin-only.`
+            : "";
+        if (photoError) {
+            showToast(
+                `Records were merged (${result.inserted} inserted; ${result.skipped} duplicates skipped), but profile photo import failed: ${photoError.message}. Existing browser data was not changed.${suffix}`,
+                "error"
+            );
+        } else {
+            showToast(
+                `Local browser data merged: ${result.inserted} new record(s), ${result.skipped} duplicate(s) skipped; ${photoResult.uploaded} profile photo(s) uploaded, ${photoResult.skipped} skipped. Existing browser data was not changed. User accounts and passwords were not imported.${suffix}`,
+                "success"
+            );
+        }
+    }
+
+    async function importLegacyProfilePhotos() {
+        const photos = loadObjectData(STORAGE_KEYS.profilePhotos, {});
+        const profilesByEmail = new Map(users.map(user => [
+            String(user.email || "").toLowerCase(),
+            user
+        ]));
+        const storage = supabaseClient.storage.from("profile-photos");
+        let uploaded = 0;
+        let skipped = 0;
+
+        beginSync("Importing saved profile photos...");
+        try {
+            for (const [email, photo] of Object.entries(photos)) {
+                const profile = profilesByEmail.get(email.toLowerCase());
+                if (!profile || typeof photo !== "string" || !photo.startsWith("data:image/")) {
+                    skipped += 1;
+                    continue;
+                }
+                const path = `${profile.id}/profile.jpg`;
+                const { data: files, error: lookupError } = await storage.list(profile.id, {
+                    limit: 100,
+                    search: "profile.jpg"
+                });
+                if (lookupError) throw lookupError;
+                if ((files || []).some(file => file.name === "profile.jpg")) {
+                    skipped += 1;
+                    continue;
+                }
+                const response = await fetch(photo);
+                if (!response.ok) throw new Error("A saved profile photo could not be read.");
+                const blob = await response.blob();
+                if (blob.size > 10 * 1024 * 1024) {
+                    skipped += 1;
+                    continue;
+                }
+                const { error: uploadError } = await storage.upload(path, blob, {
+                    contentType: blob.type || "image/jpeg",
+                    upsert: false
+                });
+                if (uploadError) throw uploadError;
+                uploaded += 1;
+            }
+            if (uploaded && currentUser?.id) {
+                await refreshProfilePhoto(currentUser);
+                updateProfileMenu(currentUser);
+            }
+        } finally {
+            endSync();
+        }
+        return { uploaded, skipped };
+    }
+
+    function downloadDataBackup() {
+        try {
+            const userProfiles = users.map(user => ({
+                name: user.name || "",
+                email: user.email || "",
+                contact: user.contact || "",
+                role: user.role || "",
+                status: user.status || ""
+            }));
+
+            const backupData = sanitizeBackupValue({
+                backupFormat: "textilelearn-supabase-v1",
+                backupDate: new Date().toISOString(),
+                programs,
+                participants,
+                registrations,
+                attendance: attendanceRecords,
+                schedules,
+                announcements,
+                userProfiles,
+                agencies,
+                governance: governanceRecords,
+                assessments,
+                completions: completionRecords,
+                systemSettings: loadSystemSettings(),
+                notificationSettings: loadNotificationSettings()
+            });
+
+            const backupBlob = new Blob(
+                [JSON.stringify(backupData, null, 2)],
+                { type: "application/json" }
+            );
+            const backupUrl = URL.createObjectURL(backupBlob);
+            const downloadAnchor = document.createElement("a");
+            downloadAnchor.href = backupUrl;
+            downloadAnchor.download = "textilelearn_backup_" +
+                new Date().toISOString().slice(0, 10) + ".json";
+            document.body.appendChild(downloadAnchor);
+            downloadAnchor.click();
+            downloadAnchor.remove();
+            window.setTimeout(() => URL.revokeObjectURL(backupUrl), 1000);
+            showToast(
+                "Supabase data backup downloaded. Passwords, credentials, session data, profile photos, and QR tokens were excluded.",
+                "success"
+            );
+        } catch (error) {
+            console.error("Backup export error:", error);
+            showToast("Unable to download the safe backup: " + error.message, "error");
+        }
+    }
+
+    async function restoreDataBackup(file) {
+        if (!file) return;
+        try {
+            const backup = JSON.parse(await file.text());
+            if (!backup || typeof backup !== "object" || Array.isArray(backup)) {
+                throw new Error("Invalid backup file format.");
+            }
+            const collectionKeys = [
+                "programs", "participants", "registrations", "attendance", "schedules",
+                "announcements", "agencies", "governance", "assessments", "completions"
+            ];
+            const entries = collectionKeys
+                .filter(key => backup[key] !== undefined)
+                .map(key => {
+                    if (!Array.isArray(backup[key])) {
+                        throw new Error("Invalid " + key + " collection in backup.");
+                    }
+                    return [key, backup[key]];
+                });
+            if (!entries.length) throw new Error("The backup contains no application records.");
+            const result = await mergeRecordsToCloud(entries);
+            showToast(
+                `Backup merged into Supabase: ${result.inserted} new record(s), ${result.skipped} duplicate(s) skipped. Existing database records and browser data were not overwritten.`,
+                "success"
+            );
+        } catch (error) {
+            console.error("Backup import failed:", error);
+            showToast("Backup could not be merged into Supabase: " + error.message, "error");
+        }
     }
 
     // --------------------------------------------------
@@ -2576,40 +3051,12 @@ document.addEventListener("DOMContentLoaded", function () {
 
         users: {
             title: "User Management",
-            description: "Create and manage system user accounts",
+            description: "Manage existing Supabase account profiles",
             content: function () {
                 return `
                     <div class="content-card">
-                        <h3>Add New User Account</h3>
-                        <form id="user-form">
-                            <div class="form-grid-2">
-                                <div class="form-group">
-                                    <label for="new-user-name">Full Name</label>
-                                    <input id="new-user-name" required>
-                                </div>
-                                <div class="form-group">
-                                    <label for="new-user-email">Email</label>
-                                    <input type="email" id="new-user-email" required>
-                                </div>
-                                <div class="form-group">
-                                    <label for="new-user-contact">Contact Number</label>
-                                    <input type="tel" id="new-user-contact" maxlength="24">
-                                </div>
-                                <div class="form-group">
-                                    <label for="new-user-password">Password</label>
-                                    <input type="password" id="new-user-password" minlength="6" required>
-                                </div>
-                                <div class="form-group">
-                                    <label for="new-user-role">Account Role</label>
-                                    <select id="new-user-role" required>
-                                        <option value="User">User</option>
-                                        <option value="Participant">Participant</option>
-                                        <option value="Training Officer">Training Officer</option>
-                                    </select>
-                                </div>
-                            </div>
-                            <button type="submit" class="primary-button">Add User</button>
-                        </form>
+                        <h3>Account Registration</h3>
+                        <p>New accounts register through the sign-up form and receive the User role. This page manages existing profiles only; passwords and Auth accounts are managed by Supabase.</p>
                     </div>
 
                     <div class="content-card">
@@ -2685,7 +3132,7 @@ document.addEventListener("DOMContentLoaded", function () {
                                 <div class="profile-photo-controls">
                                     <label for="profile-photo-input">Profile Picture</label>
                                     <input id="profile-photo-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif">
-                                    <p class="text-muted">Choose a JPG, PNG, WebP, or GIF image up to 10 MB. Images are stored in this browser.</p>
+                                    <p class="text-muted">Choose a JPG, PNG, WebP, or GIF image up to 10 MB. Images are stored securely in Supabase Storage.</p>
                                     <button type="button" id="remove-profile-photo-btn" class="btn-sm btn-secondary">Remove Photo</button>
                                 </div>
                             </div>
@@ -2696,7 +3143,7 @@ document.addEventListener("DOMContentLoaded", function () {
                                 </div>
                                 <div class="form-group">
                                     <label for="profile-email">Email Address</label>
-                                    <input id="profile-email" type="email" value="${escapeHTML(currentUser.email || "")}" required>
+                                    <input id="profile-email" type="email" value="${escapeHTML(currentUser.email || "")}" readonly>
                                 </div>
                                 <div class="form-group">
                                     <label for="profile-contact">Contact Number</label>
@@ -2769,11 +3216,12 @@ document.addEventListener("DOMContentLoaded", function () {
 
                         <div class="content-card">
                             <h3>Data Backup & Recovery</h3>
-                            <p>Download a complete JSON backup of all system data or restore from a previously saved backup file.</p>
+                            <p>Download a backup of shared Supabase records or manually merge records and profile photos preserved in this browser. Imports add missing records/photos only; existing cloud data and browser storage are not overwritten. Passwords and local user accounts are never imported, and QR tokens are excluded from exported backups.</p>
                             <div class="action-group">
                                 <button type="button" class="primary-button" id="download-backup-btn">Download Data Backup</button>
+                                <button type="button" class="btn-ocean" id="import-local-data-btn">Import This Browser's Saved Records</button>
                                 <label for="restore-backup-file" class="btn-label btn-ocean" style="cursor:pointer;margin:0;">
-                                    Restore from Backup
+                                    Merge Backup into Supabase
                                 </label>
                                 <input type="file" id="restore-backup-file" accept=".json" hidden>
                             </div>
@@ -3100,7 +3548,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
             attendanceRecords.push(newRecord);
 
-            if (!saveData(STORAGE_KEYS.attendance, attendanceRecords)) {
+            if (!(await saveData(STORAGE_KEYS.attendance, attendanceRecords))) {
                 attendanceRecords.pop();
                 return;
             }
@@ -3239,6 +3687,51 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     }
 
+    function setAuthBusy(form, busy, label) {
+        const submit = form?.querySelector('button[type="submit"]');
+        if (!submit) return;
+        if (busy) {
+            submit.dataset.originalLabel = submit.textContent;
+            submit.disabled = true;
+            submit.textContent = label;
+        } else {
+            submit.disabled = false;
+            if (submit.dataset.originalLabel) {
+                submit.textContent = submit.dataset.originalLabel;
+                delete submit.dataset.originalLabel;
+            }
+        }
+    }
+
+    function setAuthStatus(message, visible = true) {
+        const status = document.getElementById("auth-status");
+        if (!status) return;
+        status.textContent = message;
+        status.hidden = !visible;
+    }
+
+    let lastWorkspaceRefreshAt = 0;
+    async function refreshWorkspaceFromSupabase() {
+        const active = document.activeElement;
+        const editing = active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName);
+        if (editing || appDialog?.open || qrScanner || attendanceProcessing || !currentSession) return;
+        if (Date.now() - lastWorkspaceRefreshAt < 5000) return;
+        lastWorkspaceRefreshAt = Date.now();
+        try {
+            await loadSupabaseWorkspace(currentSession);
+            if (pageTitle) {
+                const activePage = Object.keys(pages).find(key => pages[key].title === pageTitle.textContent);
+                if (activePage) showPage(activePage);
+            }
+        } catch (error) {
+            console.error("Unable to refresh shared data:", error);
+            if (/inactive|permitted TextileLearn role/i.test(error.message || "")) {
+                await logout();
+            }
+            showToast("Shared data could not be refreshed: " + error.message, "error");
+        }
+    }
+
     function openApplication(user) {
         currentUser = user;
         updateNavigationVisibility();
@@ -3249,6 +3742,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
         if (authScreen) authScreen.style.display = "none";
         if (appContainer) appContainer.style.display = "flex";
+        setAuthStatus("", false);
 
         if (headerUser) {
             headerUser.textContent = user.name + " (" + user.role + ")";
@@ -3256,43 +3750,64 @@ document.addEventListener("DOMContentLoaded", function () {
 
         const requestedHash = (window.location.hash || "#dashboard").replace(/^#/, "");
         showPage(requestedHash || "dashboard");
+        if (workspaceRefreshTimer) window.clearInterval(workspaceRefreshTimer);
+        workspaceRefreshTimer = window.setInterval(refreshWorkspaceFromSupabase, 60000);
     }
 
-    function logout() {
+    async function logout() {
+        if (workspaceRefreshTimer) {
+            window.clearInterval(workspaceRefreshTimer);
+            workspaceRefreshTimer = null;
+        }
+        if (supabaseClient) {
+            const { error } = await supabaseClient.auth.signOut({ scope: "local" });
+            if (error) {
+                console.error("Unable to log out:", error);
+                showToast("Logout failed: " + error.message, "error");
+                return false;
+            }
+        }
         stopQrScanner();
         closeProfileMenu();
         currentUser = null;
+        currentSession = null;
         updateNavigationVisibility();
-        localStorage.removeItem(STORAGE_KEYS.currentUser);
         toggleNotificationDropdown(true);
 
         if (appContainer) appContainer.style.display = "none";
         if (authScreen) authScreen.style.display = "flex";
         showAuth("login");
+        return true;
     }
 
     document.addEventListener("click", function (event) {
         const authButton = event.target.closest("[data-show-auth]");
         if (authButton) {
             event.preventDefault();
+            setAuthStatus("", false);
             showAuth(authButton.getAttribute("data-show-auth"));
             return;
         }
 
         if (event.target.closest("#show-reset")) {
             event.preventDefault();
+            setAuthStatus("", false);
             showAuth("reset");
             return;
         }
 
         if (event.target.closest("#show-signup")) {
             event.preventDefault();
+            setAuthStatus("", false);
             showAuth("signup");
             return;
         }
 
-        if (event.target.closest("#show-login") || event.target.closest("#reset-back-login")) {
+        if (event.target.closest("#show-login") ||
+            event.target.closest("#reset-back-login") ||
+            event.target.closest("#update-back-login")) {
             event.preventDefault();
+            setAuthStatus("", false);
             showAuth("login");
             return;
         }
@@ -3302,7 +3817,7 @@ document.addEventListener("DOMContentLoaded", function () {
     // LOGIN FORM
     const loginForm = document.getElementById("login-form");
     if (loginForm) {
-        loginForm.addEventListener("submit", function (event) {
+        loginForm.addEventListener("submit", async function (event) {
             event.preventDefault();
 
             const emailInput = document.getElementById("login-email");
@@ -3320,37 +3835,33 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
 
-            const matchedByEmail = users.find(u =>
-                (u.email || "").trim().toLowerCase() === email
-            );
-
-            if (!matchedByEmail) {
-                showToast("No account found with that email. Please check your email or create an account.", "error");
+            if (!supabaseClient) {
+                showToast("The Supabase client could not be loaded. Check your connection and reload.", "error");
                 return;
             }
-
-            if ((matchedByEmail.status || "Active") !== "Active") {
-                showToast("This account is inactive. Please contact the administrator.", "warning");
-                return;
+            setAuthBusy(loginForm, true, "Signing in...");
+            try {
+                const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+                if (error) throw error;
+                if (!data.session) throw new Error("Supabase did not return an authenticated session.");
+                await loadSupabaseWorkspace(data.session);
+                loginForm.reset();
+                resetAllPasswordToggles();
+                openApplication(currentUser);
+                showToast("Welcome back, " + currentUser.name + "!", "success");
+            } catch (error) {
+                console.error("Supabase login failed:", error);
+                showToast(error.message || "Sign in failed. Please try again.", "error");
+            } finally {
+                setAuthBusy(loginForm, false);
             }
-
-            if (matchedByEmail.password !== password) {
-                showToast("Incorrect password. Please try again or use Forgot Password.", "error");
-                return;
-            }
-
-            localStorage.setItem(STORAGE_KEYS.currentUser, JSON.stringify(matchedByEmail));
-            loginForm.reset();
-            resetAllPasswordToggles();
-            openApplication(matchedByEmail);
-            showToast("Welcome back, " + matchedByEmail.name + "!", "success");
         });
     }
 
     // SIGNUP FORM (Public signups always create User accounts)
     const signupForm = document.getElementById("signup-form");
     if (signupForm) {
-        signupForm.addEventListener("submit", function (event) {
+        signupForm.addEventListener("submit", async function (event) {
             event.preventDefault();
 
             const name = (document.getElementById("signup-name")?.value || "").trim();
@@ -3375,69 +3886,102 @@ document.addEventListener("DOMContentLoaded", function () {
                 return showToast("Passwords do not match.", "error");
             }
 
-            if (users.some(u => (u.email || "").trim().toLowerCase() === email)) {
-                return showToast("An account with this email is already registered.", "error");
-            }
-
-            const role = "User";
-
-            const newUser = {
-                name,
-                email,
-                role,
-                password,
-                status: "Active"
-            };
-
-            users.push(newUser);
-
-            if (!saveData(STORAGE_KEYS.users, users)) {
-                users.pop();
+            if (!supabaseClient) {
+                showToast("The Supabase client could not be loaded. Check your connection and reload.", "error");
                 return;
             }
-
-            localStorage.setItem(STORAGE_KEYS.currentUser, JSON.stringify(newUser));
-            signupForm.reset();
-            resetAllPasswordToggles();
-            openApplication(newUser);
-            showToast("Account created (" + role + ")!", "success");
+            setAuthBusy(signupForm, true, "Creating account...");
+            try {
+                const { data, error } = await supabaseClient.auth.signUp({
+                    email,
+                    password,
+                    options: {
+                        data: { full_name: name },
+                        emailRedirectTo: window.location.href.split(/[?#]/)[0]
+                    }
+                });
+                if (error) throw error;
+                signupForm.reset();
+                resetAllPasswordToggles();
+                if (data.session) {
+                    await loadSupabaseWorkspace(data.session);
+                    openApplication(currentUser);
+                    showToast("Account created as User.", "success");
+                } else {
+                    showAuth("login");
+                    setAuthStatus("Check your email for the Supabase confirmation link, then sign in.", true);
+                }
+            } catch (error) {
+                console.error("Supabase registration failed:", error);
+                showToast(error.message || "Registration failed. Please try again.", "error");
+            } finally {
+                setAuthBusy(signupForm, false);
+            }
         });
     }
 
     // RESET PASSWORD FORM
     const resetForm = document.getElementById("reset-form");
     if (resetForm) {
-        resetForm.addEventListener("submit", function (event) {
+        resetForm.addEventListener("submit", async function (event) {
             event.preventDefault();
 
             const email = (document.getElementById("reset-email")?.value || "").trim().toLowerCase();
-            const password = document.getElementById("reset-password")?.value || "";
 
             if (!email || !isValidEmail(email)) {
                 return showToast("Please enter a valid registered email address.", "warning");
             }
 
-            if (!password || password.length < 6) {
-                return showToast("New password must be at least 6 characters.", "warning");
-            }
-
-            const user = users.find(u => (u.email || "").trim().toLowerCase() === email);
-            if (!user) {
-                return showToast("No account was found with that email.", "error");
-            }
-
-            const oldPassword = user.password;
-            user.password = password;
-
-            if (!saveData(STORAGE_KEYS.users, users)) {
-                user.password = oldPassword;
+            if (!supabaseClient) {
+                showToast("The Supabase client could not be loaded. Check your connection and reload.", "error");
                 return;
             }
+            setAuthBusy(resetForm, true, "Sending link...");
+            try {
+                const { error } = await supabaseClient.auth.resetPasswordForEmail(email, {
+                    redirectTo: window.location.href.split(/[?#]/)[0]
+                });
+                if (error) throw error;
+                resetForm.reset();
+                showAuth("login");
+                setAuthStatus("If an account exists for that email, a password-reset link has been sent.", true);
+            } catch (error) {
+                console.error("Password recovery request failed:", error);
+                showToast("Password-reset email could not be sent: " + error.message, "error");
+            } finally {
+                setAuthBusy(resetForm, false);
+            }
+        });
+    }
 
-            resetForm.reset();
-            resetAllPasswordToggles();
-            showAuth("login");
-            showToast("Password updated. Please log in with your new password.", "success");
+    const updatePasswordForm = document.getElementById("update-password-form");
+    if (updatePasswordForm) {
+        updatePasswordForm.addEventListener("submit", async function (event) {
+            event.preventDefault();
+            const password = document.getElementById("recovery-password")?.value || "";
+            if (password.length < 6) {
+                showToast("New password must be at least 6 characters.", "warning");
+                return;
+            }
+            if (!supabaseClient) {
+                showToast("The Supabase client could not be loaded. Check your connection and reload.", "error");
+                return;
+            }
+            setAuthBusy(updatePasswordForm, true, "Updating password...");
+            try {
+                const { error } = await supabaseClient.auth.updateUser({ password });
+                if (error) throw error;
+                updatePasswordForm.reset();
+                window.history.replaceState({}, document.title,
+                    window.location.pathname + window.location.search);
+                if (!await logout()) return;
+                showToast("Password updated. Sign in with your new password.", "success");
+            } catch (error) {
+                console.error("Password update failed:", error);
+                showToast("Password could not be updated: " + error.message, "error");
+            } finally {
+                setAuthBusy(updatePasswordForm, false);
+            }
         });
     }
 
@@ -3485,7 +4029,7 @@ document.addEventListener("DOMContentLoaded", function () {
         pageContent.addEventListener("click", async function (event) {
 
             if (event.target.closest("#remove-profile-photo-btn")) {
-                if (saveProfilePhoto("")) {
+                if (await saveProfilePhoto("")) {
                     showToast("Profile picture removed.", "success");
                 }
                 return;
@@ -3561,7 +4105,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         item.training === oldName ? { ...item, training: name } : item
                     );
 
-                    if (!saveDataBatch([
+                    if (!(await saveDataBatch([
                         ["programs", nextPrograms],
                         ["schedules", nextSchedules],
                         ["participants", nextParticipants],
@@ -3569,7 +4113,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         ["attendance", nextAttendance],
                         ["assessments", nextAssessments],
                         ["completions", nextCompletions]
-                    ])) return;
+                    ]))) return;
 
                     replaceArrayContents(programs, nextPrograms);
                     replaceArrayContents(schedules, nextSchedules);
@@ -3598,7 +4142,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     if (!await confirmAction(`Delete the training program "${name}"?`, "Delete program")) return;
 
                     const nextPrograms = programs.filter((item, i) => i !== index);
-                    if (!saveData(STORAGE_KEYS.programs, nextPrograms)) return;
+                    if (!(await saveData(STORAGE_KEYS.programs, nextPrograms))) return;
                     replaceArrayContents(programs, nextPrograms);
                     showPage("programs");
                     showToast("Training program deleted.", "success");
@@ -3651,7 +4195,7 @@ document.addEventListener("DOMContentLoaded", function () {
                             ? { ...item, program: values.program, date: values.date, time: values.time, venue }
                             : item
                     );
-                    if (!saveData(STORAGE_KEYS.schedules, nextSchedules)) return;
+                    if (!(await saveData(STORAGE_KEYS.schedules, nextSchedules))) return;
                     replaceArrayContents(schedules, nextSchedules);
                     showPage("schedules");
                     showToast("Training schedule updated.", "success");
@@ -3664,7 +4208,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         "Delete schedule"
                     )) return;
                     const nextSchedules = schedules.filter((item, i) => i !== index);
-                    if (!saveData(STORAGE_KEYS.schedules, nextSchedules)) return;
+                    if (!(await saveData(STORAGE_KEYS.schedules, nextSchedules))) return;
                     replaceArrayContents(schedules, nextSchedules);
                     showPage("schedules");
                     showToast("Training schedule deleted. Related history was preserved.", "success");
@@ -3730,13 +4274,13 @@ document.addEventListener("DOMContentLoaded", function () {
                             : item
                     );
 
-                    if (!saveDataBatch([
+                    if (!(await saveDataBatch([
                         ["participants", nextParticipants],
                         ["registrations", nextRegistrations],
                         ["attendance", nextAttendance],
                         ["assessments", nextAssessments],
                         ["completions", nextCompletions]
-                    ])) return;
+                    ]))) return;
 
                     replaceArrayContents(participants, nextParticipants);
                     replaceArrayContents(registrations, nextRegistrations);
@@ -3773,10 +4317,10 @@ document.addEventListener("DOMContentLoaded", function () {
                             ? { ...item, status: "Withdrawn" }
                             : item
                     );
-                    if (!saveDataBatch([
+                    if (!(await saveDataBatch([
                         ["participants", nextParticipants],
                         ["registrations", nextRegistrations]
-                    ])) return;
+                    ]))) return;
                     replaceArrayContents(participants, nextParticipants);
                     replaceArrayContents(registrations, nextRegistrations);
                     showPage("participants");
@@ -3789,14 +4333,14 @@ document.addEventListener("DOMContentLoaded", function () {
             const markReadBtn = event.target.closest("[data-mark-read-index]");
             if (markReadBtn) {
                 const idx = Number(markReadBtn.getAttribute("data-mark-read-index"));
-                markNotificationAsRead(idx);
+                await markNotificationAsRead(idx);
                 showPage("announcements");
                 return;
             }
 
             // MARK ALL READ ON ANNOUNCEMENTS PAGE
             if (event.target.closest("#page-mark-all-read")) {
-                markAllNotificationsAsRead();
+                await markAllNotificationsAsRead();
                 return;
             }
 
@@ -3830,6 +4374,7 @@ document.addEventListener("DOMContentLoaded", function () {
                             contact: reg.contact,
                             program: reg.program,
                             agency: reg.agency,
+                            qrToken: participants[participantIdx].qrToken || reg.qrToken || createQrToken(),
                             status: "Approved"
                         };
                     } else {
@@ -3839,6 +4384,7 @@ document.addEventListener("DOMContentLoaded", function () {
                             contact: reg.contact,
                             program: reg.program,
                             agency: reg.agency,
+                            qrToken: reg.qrToken || createQrToken(),
                             status: "Approved"
                         });
                     }
@@ -3846,8 +4392,10 @@ document.addEventListener("DOMContentLoaded", function () {
                     participants.splice(participantIdx, 1);
                 }
 
-                if (!saveData(STORAGE_KEYS.registrations, registrations) ||
-                    !saveData(STORAGE_KEYS.participants, participants)) {
+                if (!(await saveDataBatch([
+                    ["registrations", registrations],
+                    ["participants", participants]
+                ]))) {
                     reg.status = previousStatus;
                     return;
                 }
@@ -3899,7 +4447,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     agency.contactPerson = cleanContact;
                     agency.email = cleanEmail;
 
-                    if (!saveData(STORAGE_KEYS.agencies, agencies)) {
+                    if (!(await saveData(STORAGE_KEYS.agencies, agencies))) {
                         Object.assign(agency, oldAgency);
                         return;
                     }
@@ -3916,7 +4464,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     }
                     if (!await confirmAction(`Delete ${agency.name}?`, "Delete agency")) return;
                     const removedAgency = agencies.splice(index, 1)[0];
-                    if (!saveData(STORAGE_KEYS.agencies, agencies)) {
+                    if (!(await saveData(STORAGE_KEYS.agencies, agencies))) {
                         agencies.splice(index, 0, removedAgency);
                         return;
                     }
@@ -3928,7 +4476,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 if (action === "toggle") {
                     const oldStatus = agency.status;
                     agency.status = oldStatus === "Active" ? "Inactive" : "Active";
-                    if (!saveData(STORAGE_KEYS.agencies, agencies)) {
+                    if (!(await saveData(STORAGE_KEYS.agencies, agencies))) {
                         agency.status = oldStatus;
                         return;
                     }
@@ -3988,7 +4536,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     record.description = cleanDescription;
                     record.status = cleanStatus;
 
-                    if (!saveData(STORAGE_KEYS.governance, governanceRecords)) {
+                    if (!(await saveData(STORAGE_KEYS.governance, governanceRecords))) {
                         Object.assign(record, oldRecord);
                         return;
                     }
@@ -4001,7 +4549,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 if (action === "delete") {
                     if (!await confirmAction(`Delete ${record.name}?`, "Delete governance record")) return;
                     const removedRecord = governanceRecords.splice(index, 1)[0];
-                    if (!saveData(STORAGE_KEYS.governance, governanceRecords)) {
+                    if (!(await saveData(STORAGE_KEYS.governance, governanceRecords))) {
                         governanceRecords.splice(index, 0, removedRecord);
                         return;
                     }
@@ -4013,7 +4561,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 if (action === "toggle") {
                     const oldStatus = record.status;
                     record.status = oldStatus === "Active" ? "Inactive" : "Active";
-                    if (!saveData(STORAGE_KEYS.governance, governanceRecords)) {
+                    if (!(await saveData(STORAGE_KEYS.governance, governanceRecords))) {
                         record.status = oldStatus;
                         return;
                     }
@@ -4090,7 +4638,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         assessment.email = matchingParticipant.email || "";
                     }
 
-                    if (!saveData(STORAGE_KEYS.assessments, assessments)) {
+                    if (!(await saveData(STORAGE_KEYS.assessments, assessments))) {
                         Object.assign(assessment, oldAssessment);
                         return;
                     }
@@ -4106,7 +4654,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         "Delete assessment"
                     )) return;
                     const removedAssessment = assessments.splice(index, 1)[0];
-                    if (!saveData(STORAGE_KEYS.assessments, assessments)) {
+                    if (!(await saveData(STORAGE_KEYS.assessments, assessments))) {
                         assessments.splice(index, 0, removedAssessment);
                         return;
                     }
@@ -4225,7 +4773,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         record.email = matchingParticipant.email || "";
                     }
 
-                    if (!saveData(STORAGE_KEYS.completions, completionRecords)) {
+                    if (!(await saveData(STORAGE_KEYS.completions, completionRecords))) {
                         Object.assign(record, oldRecord);
                         return;
                     }
@@ -4241,7 +4789,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         "Delete completion record"
                     )) return;
                     const removedRecord = completionRecords.splice(index, 1)[0];
-                    if (!saveData(STORAGE_KEYS.completions, completionRecords)) {
+                    if (!(await saveData(STORAGE_KEYS.completions, completionRecords))) {
                         completionRecords.splice(index, 0, removedRecord);
                         return;
                     }
@@ -4263,84 +4811,46 @@ document.addEventListener("DOMContentLoaded", function () {
                 if (!user) return;
 
                 if (action === "edit") {
-                    const oldEmail = (user.email || "").toLowerCase();
-                    const roleOptions = isAdmin(user)
-                        ? [{ value: user.role, label: user.role }]
-                        : ["User", "Participant", "Training Officer"].map(value => ({ value, label: value }));
                     const values = await showFormDialog({
-                        title: "Edit User Account",
+                        title: "Edit User Profile",
                         fields: [
                             { name: "name", label: "Full name", value: user.name, required: true },
-                            { name: "email", label: "Email address", type: "email", value: user.email, required: true },
-                            { name: "contact", label: "Contact number", type: "tel", value: user.contact || "" },
-                            { name: "role", label: "Account role", type: "select", value: user.role, options: roleOptions, required: true }
+                            { name: "contact", label: "Contact number", type: "tel", value: user.contact || "" }
                         ],
                         submitLabel: "Save changes"
                     });
                     if (!values) return;
 
                     const cleanName = values.name.trim();
-                    const cleanEmail = values.email.trim().toLowerCase();
                     const cleanContact = values.contact.trim();
-                    const cleanRole = values.role;
 
-                    if (!cleanName || !cleanEmail) {
-                        return showToast("Name and email are required.", "warning");
+                    if (!cleanName) {
+                        return showToast("A full name is required.", "warning");
                     }
                     if (!isValidContactNumber(cleanContact)) {
                         return showToast("Enter a valid contact number using digits and common phone symbols.", "warning");
                     }
-                    if (!isValidEmail(cleanEmail)) {
-                        return showToast("Please enter a valid email address.", "warning");
-                    }
-                    if (isAdmin(user) && cleanRole !== user.role) {
-                        return showToast("The designated administrator role cannot be changed.", "error");
-                    }
-                    if (!isAdmin(user) && cleanRole.toLowerCase() === "admin") {
-                        return showToast("A public User account cannot be promoted to Admin.", "error");
-                    }
-                    if (users.some((u, i) => i !== index && (u.email || "").toLowerCase() === cleanEmail)) {
-                        return showToast("This email is already registered.", "error");
-                    }
-
-                    if (!saveUserIdentityChange(index, oldEmail, {
-                        ...user,
-                        name: cleanName,
-                        email: cleanEmail,
-                        contact: cleanContact,
-                        role: cleanRole
-                    })) return;
+                    if (!await updateProfileRecord(user.id, { name: cleanName, contact: cleanContact })) return;
 
                     showPage("users");
-                    showToast("User account updated!", "success");
+                    showToast("User profile updated.", "success");
                 }
 
                 if (action === "view") {
-                    showUserProfileDialog(user);
+                    await showUserProfileDialog(user);
                     return;
                 }
 
                 if (action === "toggle") {
                     const isActive = (user.status || "Active") === "Active";
 
-                    if (isActive && currentUser && (currentUser.email || "").toLowerCase() === (user.email || "").toLowerCase()) {
+                    if (isActive && currentUser?.id === user.id) {
                         return showToast("You cannot deactivate your own account.", "error");
                     }
 
-                    if (isActive && isAdmin(user)) {
-                        const otherAdmins = users.filter((u, i) =>
-                            i !== index && isAdmin(u) && (u.status || "Active") === "Active"
-                        );
-                        if (!otherAdmins.length) {
-                            return showToast("You cannot deactivate the last active administrator.", "error");
-                        }
-                    }
-
-                    user.status = isActive ? "Inactive" : "Active";
-                    if (!saveData(STORAGE_KEYS.users, users)) {
-                        user.status = isActive ? "Active" : "Inactive";
-                        return;
-                    }
+                    if (isAdmin(user)) return showToast("The designated Admin account cannot be deactivated.", "error");
+                    const nextStatus = isActive ? "Inactive" : "Active";
+                    if (!await updateProfileStatus(user, nextStatus)) return;
 
                     showPage("users");
                     showToast("User status updated.", "success");
@@ -4363,6 +4873,21 @@ document.addEventListener("DOMContentLoaded", function () {
             if (event.target.closest("#download-backup-btn")) {
                 if (!isAdmin()) return showToast("Unauthorized: Only administrators can download data backups.", "error");
                 downloadDataBackup();
+                return;
+            }
+
+            if (event.target.closest("#import-local-data-btn")) {
+                if (!isAdmin()) return showToast("Unauthorized: Only administrators can import saved records.", "error");
+                if (!await confirmAction(
+                    "Merge saved application records from this browser into Supabase? Existing cloud records and all browser storage will remain unchanged. Local account credentials will not be imported.",
+                    "Import saved browser records"
+                )) return;
+                try {
+                    await importLegacyLocalData();
+                } catch (error) {
+                    console.error("Local browser data import failed:", error);
+                    showToast("Saved browser records could not be imported: " + error.message, "error");
+                }
                 return;
             }
 
@@ -4418,9 +4943,12 @@ document.addEventListener("DOMContentLoaded", function () {
                     return showToast("The selected participant could not be found.", "error");
                 }
 
+                if (!participant.qrToken && !isAdmin()) {
+                    return showToast("Ask the Admin to generate a QR code for this existing participant record.", "warning");
+                }
                 if (!participant.qrToken) {
                     participant.qrToken = createQrToken();
-                    if (!saveData(STORAGE_KEYS.participants, participants)) {
+                    if (!(await saveData(STORAGE_KEYS.participants, participants))) {
                         delete participant.qrToken;
                         return;
                     }
@@ -4439,7 +4967,7 @@ document.addEventListener("DOMContentLoaded", function () {
                         <p><strong>${escapeHTML(participant.name)}</strong></p>
                         <p class="text-muted" style="font-size:13px;">${escapeHTML(participant.program || "No training program")}</p>
                         <p class="text-muted" style="font-size:11px;margin-top:8px;">
-                            This QR contains a random local participant token, not personal information. Right-click to save.
+                            This QR contains a random participant token, not personal information. Right-click to save.
                         </p>
                     </div>
                 `;
@@ -4463,7 +4991,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 }
                 try {
                     const photo = await createOptimizedProfilePhoto(file);
-                    if (saveProfilePhoto(photo)) {
+                    if (await saveProfilePhoto(photo)) {
                         showToast("Profile picture updated.", "success");
                     }
                 } catch (error) {
@@ -4488,10 +5016,10 @@ document.addEventListener("DOMContentLoaded", function () {
                 const file = event.target.files[0];
                 if (file) {
                     if (await confirmAction(
-                        "Restoring from backup will replace the data in this browser. Continue?",
-                        "Restore data backup"
+                        "Merge records from this backup into Supabase? Existing cloud records and browser storage will remain unchanged.",
+                        "Merge backup into Supabase"
                     )) {
-                        restoreDataBackup(file);
+                        await restoreDataBackup(file);
                     }
                     event.target.value = "";
                 }
@@ -4502,7 +5030,7 @@ document.addEventListener("DOMContentLoaded", function () {
         // FORM SUBMISSIONS
         // --------------------------------------------------
 
-        pageContent.addEventListener("submit", function (event) {
+        pageContent.addEventListener("submit", async function (event) {
             event.preventDefault();
 
             // SYSTEM SETTINGS
@@ -4518,7 +5046,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     return showToast("Please complete all system settings fields.", "warning");
                 }
 
-                if (saveData(STORAGE_KEYS.systemSettings, { systemName, systemType, project, version })) {
+                if (await saveData(STORAGE_KEYS.systemSettings, { systemName, systemType, project, version })) {
                     applyBranding();
                     showToast("System settings saved!", "success");
                     showPage("settings");
@@ -4535,7 +5063,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 const system = document.getElementById("notif-system").checked;
                 const currentSettings = loadNotificationSettings();
 
-                if (saveData(STORAGE_KEYS.notificationSettings, {
+                if (await saveData(STORAGE_KEYS.notificationSettings, {
                     ...currentSettings,
                     email,
                     sms,
@@ -4550,7 +5078,7 @@ document.addEventListener("DOMContentLoaded", function () {
             if (event.target.id === "notification-sound-form") {
                 const sound = document.getElementById("notification-sound-enabled").checked;
                 const currentSettings = loadNotificationSettings();
-                if (saveData(STORAGE_KEYS.notificationSettings, {
+                if (await saveData(STORAGE_KEYS.notificationSettings, {
                     ...currentSettings,
                     sound
                 })) {
@@ -4578,7 +5106,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 }
 
                 agencies.push({ name, contactPerson, email, status });
-                if (!saveData(STORAGE_KEYS.agencies, agencies)) {
+                if (!(await saveData(STORAGE_KEYS.agencies, agencies))) {
                     agencies.pop();
                     return;
                 }
@@ -4604,7 +5132,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 }
 
                 governanceRecords.push({ name, description, status });
-                if (!saveData(STORAGE_KEYS.governance, governanceRecords)) {
+                if (!(await saveData(STORAGE_KEYS.governance, governanceRecords))) {
                     governanceRecords.pop();
                     return;
                 }
@@ -4643,7 +5171,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     result
                 });
 
-                if (!saveData(STORAGE_KEYS.assessments, assessments)) {
+                if (!(await saveData(STORAGE_KEYS.assessments, assessments))) {
                     assessments.pop();
                     return;
                 }
@@ -4677,53 +5205,13 @@ document.addEventListener("DOMContentLoaded", function () {
                     status
                 });
 
-                if (!saveData(STORAGE_KEYS.completions, completionRecords)) {
+                if (!(await saveData(STORAGE_KEYS.completions, completionRecords))) {
                     completionRecords.pop();
                     return;
                 }
 
                 showPage("records");
                 showToast("Completion record added!", "success");
-                return;
-            }
-
-            // ADD USER ACCOUNT
-            if (event.target.id === "user-form") {
-                if (!isAdmin()) return showToast("Unauthorized: Only administrators can create user accounts.", "error");
-
-                const name = document.getElementById("new-user-name").value.trim();
-                const email = document.getElementById("new-user-email").value.trim().toLowerCase();
-                const contact = document.getElementById("new-user-contact").value.trim();
-                const password = document.getElementById("new-user-password").value;
-                const role = document.getElementById("new-user-role").value;
-
-                if (!name || !email || !password || !role) {
-                    return showToast("Please complete all user account fields.", "warning");
-                }
-                if (!isValidEmail(email)) {
-                    return showToast("Please enter a valid email address.", "warning");
-                }
-                if (!isValidContactNumber(contact)) {
-                    return showToast("Enter a valid contact number using digits and common phone symbols.", "warning");
-                }
-                if (!["User", "Participant", "Training Officer"].includes(role)) {
-                    return showToast("New accounts cannot be assigned the Admin role.", "error");
-                }
-                if (password.length < 6) {
-                    return showToast("Password must contain at least 6 characters.", "warning");
-                }
-                if (users.some(u => (u.email || "").toLowerCase() === email)) {
-                    return showToast("This email address is already registered.", "error");
-                }
-
-                users.push({ name, email, contact, password, role, status: "Active" });
-                if (!saveData(STORAGE_KEYS.users, users)) {
-                    users.pop();
-                    return;
-                }
-
-                showPage("users");
-                showToast("New user account created!", "success");
                 return;
             }
 
@@ -4736,32 +5224,14 @@ document.addEventListener("DOMContentLoaded", function () {
                 const email = document.getElementById("profile-email").value.trim().toLowerCase();
                 const contact = document.getElementById("profile-contact").value.trim();
 
-                if (!name || !email || !isValidEmail(email)) {
-                    return showToast("Please enter a valid name and email address.", "warning");
+                if (!name || email !== String(currentUser.email || "").toLowerCase()) {
+                    return showToast("Enter a valid name. Account email changes must be completed through Supabase Authentication.", "warning");
                 }
                 if (!isValidContactNumber(contact)) {
                     return showToast("Enter a valid contact number using digits and common phone symbols.", "warning");
                 }
 
-                const oldEmail = (currentUser.email || "").toLowerCase();
-                const duplicateEmail = users.some(user =>
-                    (user.email || "").toLowerCase() === email &&
-                    (user.email || "").toLowerCase() !== oldEmail
-                );
-
-                if (duplicateEmail) {
-                    return showToast("This email address is already used by another account.", "error");
-                }
-
-                const userIndex = users.findIndex(user => (user.email || "").toLowerCase() === oldEmail);
-                if (userIndex === -1) return showToast("Your account could not be found.", "error");
-
-                if (!saveUserIdentityChange(userIndex, oldEmail, {
-                    ...users[userIndex],
-                    name,
-                    email,
-                    contact
-                })) return;
+                if (!await updateProfileRecord(currentUser.id, { name, contact })) return;
 
                 showPage("profile");
                 showToast("Profile updated successfully!", "success");
@@ -4784,7 +5254,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 }
 
                 programs.push({ name, description, duration });
-                if (!saveData(STORAGE_KEYS.programs, programs)) {
+                if (!(await saveData(STORAGE_KEYS.programs, programs))) {
                     programs.pop();
                     return;
                 }
@@ -4808,7 +5278,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 }
 
                 schedules.push({ program, date, time, venue });
-                if (!saveData(STORAGE_KEYS.schedules, schedules)) {
+                if (!(await saveData(STORAGE_KEYS.schedules, schedules))) {
                     schedules.pop();
                     return;
                 }
@@ -4851,43 +5321,12 @@ document.addEventListener("DOMContentLoaded", function () {
                     contact,
                     program,
                     agency,
+                    qrToken: createQrToken(),
                     status: "Pending"
                 };
-                const matchedUser = users.find(user =>
-                    (user.email || "").toLowerCase() === email
-                );
-                const hadSavedContact = matchedUser &&
-                    Object.prototype.hasOwnProperty.call(matchedUser, "contact");
-                const previousContact = matchedUser?.contact;
-                const updateCurrentUser = currentUser &&
-                    (currentUser.email || "").toLowerCase() === email;
-                const hadCurrentUserContact = updateCurrentUser &&
-                    Object.prototype.hasOwnProperty.call(currentUser, "contact");
-                const previousCurrentUserContact = currentUser?.contact;
-
                 registrations.push(newRegistration);
-                if (matchedUser) matchedUser.contact = contact;
-                if (updateCurrentUser) currentUser.contact = contact;
-
-                const entriesToSave = [["registrations", registrations]];
-                if (matchedUser) entriesToSave.push(["users", users]);
-                if (updateCurrentUser) entriesToSave.push(["currentUser", currentUser]);
-                if (!saveDataBatch(entriesToSave)) {
+                if (!(await saveDataBatch([["registrations", registrations]]))) {
                     registrations.pop();
-                    if (matchedUser) {
-                        if (hadSavedContact) {
-                            matchedUser.contact = previousContact;
-                        } else {
-                            delete matchedUser.contact;
-                        }
-                    }
-                    if (updateCurrentUser) {
-                        if (hadCurrentUserContact) {
-                            currentUser.contact = previousCurrentUserContact;
-                        } else {
-                            delete currentUser.contact;
-                        }
-                    }
                     return;
                 }
 
@@ -4921,7 +5360,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     readBy: []
                 });
 
-                if (!saveData(STORAGE_KEYS.announcements, announcements)) {
+                if (!(await saveData(STORAGE_KEYS.announcements, announcements))) {
                     announcements.pop();
                     return;
                 }
@@ -4935,61 +5374,67 @@ document.addEventListener("DOMContentLoaded", function () {
         });
     }
 
-    window.addEventListener("storage", function (event) {
-        if (event.key !== STORAGE_KEYS.announcements || event.newValue === null) return;
+    updateNavigationVisibility();
+    if (appContainer) appContainer.style.display = "none";
+    if (authScreen) authScreen.style.display = "flex";
+    showAuth("login");
 
-        let incomingAnnouncements;
-        try {
-            incomingAnnouncements = JSON.parse(event.newValue);
-        } catch (error) {
-            console.error("Unable to read announcements from another tab:", error);
-            return;
-        }
-        if (!Array.isArray(incomingAnnouncements)) {
-            console.error("Announcements updated in another tab are not a valid list.");
-            return;
-        }
-
-        const knownIds = new Set(announcements.map(item => String(item.id || "")));
-        const newItems = incomingAnnouncements.filter(item =>
-            item && item.id && !knownIds.has(String(item.id))
-        );
-        replaceArrayContents(announcements, incomingAnnouncements);
-        renderNotificationBell();
-        if (pageTitle && pageTitle.textContent === pages.announcements.title) {
-            showPage("announcements");
-        }
-        if (newItems.some(item => !isNotificationRead(item))) {
-            playNotificationSound();
-        }
-    });
-
-    // --------------------------------------------------
-    // RESTORE PREVIOUS LOGIN SESSION
-    // --------------------------------------------------
-
-    try {
-        currentUser = JSON.parse(localStorage.getItem(STORAGE_KEYS.currentUser) || "null");
-    } catch (error) {
-        localStorage.removeItem(STORAGE_KEYS.currentUser);
-        currentUser = null;
-    }
-
-    if (currentUser) {
-        const savedUser = users.find(u =>
-            (u.email || "").toLowerCase() === (currentUser.email || "").toLowerCase()
-        );
-
-        if (!savedUser || (savedUser.status || "Active") !== "Active") {
-            logout();
-        } else {
-            currentUser = savedUser;
-            openApplication(currentUser);
-        }
+    if (!supabaseClient) {
+        setAuthStatus("The Supabase client could not be loaded. Check your internet connection and reload.", true);
     } else {
-        updateNavigationVisibility();
-        if (appContainer) appContainer.style.display = "none";
-        if (authScreen) authScreen.style.display = "flex";
-        showAuth("login");
+        window.addEventListener("focus", refreshWorkspaceFromSupabase);
+        document.addEventListener("visibilitychange", function () {
+            if (document.visibilityState === "visible") refreshWorkspaceFromSupabase();
+        });
+        supabaseClient.auth.onAuthStateChange((event, session) => {
+            if (event === "TOKEN_REFRESHED" && session) {
+                currentSession = session;
+                return;
+            }
+            if (event === "PASSWORD_RECOVERY") {
+                currentSession = session;
+                showAuth("update-password");
+                setAuthStatus("", false);
+                return;
+            }
+            if (event === "SIGNED_OUT") {
+                currentUser = null;
+                currentSession = null;
+                if (workspaceRefreshTimer) {
+                    window.clearInterval(workspaceRefreshTimer);
+                    workspaceRefreshTimer = null;
+                }
+                if (appContainer) appContainer.style.display = "none";
+                if (authScreen) authScreen.style.display = "flex";
+                showAuth("login");
+            }
+        });
+
+        (async function restoreSupabaseSession() {
+            setAuthStatus("Checking Supabase session...", true);
+            try {
+                const { data, error } = await supabaseClient.auth.getSession();
+                if (error) throw error;
+                if (data.session) {
+                    if (window.location.hash.includes("type=recovery")) {
+                        currentSession = data.session;
+                        showAuth("update-password");
+                        setAuthStatus("", false);
+                    } else {
+                        await loadSupabaseWorkspace(data.session);
+                        openApplication(currentUser);
+                    }
+                } else {
+                    setAuthStatus("", false);
+                }
+            } catch (error) {
+                console.error("Unable to restore Supabase session:", error);
+                await supabaseClient.auth.signOut({ scope: "local" });
+                currentUser = null;
+                currentSession = null;
+                setAuthStatus("Could not load your Supabase account. Please sign in again.", true);
+                showToast("Supabase connection failed: " + error.message, "error");
+            }
+        })();
     }
 });

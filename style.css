@@ -301,6 +301,41 @@ code {
     margin: 10px 0 18px !important;
 }
 
+.auth-status {
+    padding: 11px 13px;
+    margin: 0 0 18px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-main);
+    color: var(--text-muted);
+    font-size: 13px;
+    line-height: 1.5;
+    text-align: center;
+}
+
+.auth-status[hidden] {
+    display: none;
+}
+
+.sync-status {
+    position: fixed;
+    top: 16px;
+    right: 18px;
+    z-index: 1200;
+    max-width: calc(100vw - 36px);
+    padding: 9px 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--heading-navy);
+    box-shadow: var(--shadow-sm);
+    font-size: 12.5px;
+}
+
+.sync-status[hidden] {
+    display: none;
+}
+
 /* Show / Hide Password Eye Toggle */
 .password-input-wrapper {
     position: relative;
