@@ -77,12 +77,20 @@ document.addEventListener("DOMContentLoaded", function () {
 
     let currentUser = null;
     let currentSession = null;
+    let notificationRealtimeChannel = null;
+    let notificationRealtimeUserId = null;
+    let activityRealtimeChannel = null;
+    let activityRealtimeUserId = null;
+    let activePageName = "dashboard";
+    let activitySearchQuery = "";
+    let activityTypeFilter = "all";
     let workspaceRefreshTimer = null;
     let pendingSyncOperations = 0;
     let sharedRecordSavePending = false;
     let globalNotificationSettings = { email: true, sms: false, system: true };
-    let personalNotificationSettings = { sound: true };
+    let personalNotificationSettings = { system: true, sound: true };
     const recordRowsByCollection = new Map();
+    const profileActivityRows = new Map();
     const profilePhotoUrls = new Map();
     let qrScanner = null;
     let scannerLibraryLoading = null;
@@ -590,12 +598,13 @@ document.addEventListener("DOMContentLoaded", function () {
                 const { data, error } = await supabaseClient
                     .from("app_records")
                     .upsert(rowsToWrite, { onConflict: "collection,record_id" })
-                    .select("collection,record_id,payload,owner_id,created_by");
+                    .select("collection,record_id,payload,owner_id,created_by,created_at,updated_at");
                 if (error) throw error;
                 (data || []).forEach(row => {
                     const knownRows = recordRowsByCollection.get(row.collection);
                     knownRows.set(row.record_id, row);
                 });
+                renderActivityPanels();
             }
             return true;
         } catch (error) {
@@ -658,9 +667,9 @@ document.addEventListener("DOMContentLoaded", function () {
             throw new Error("This account does not match the permitted TextileLearn role.");
         }
 
-        const [profileRows, appRows, settingRows, preferenceResult, readRows] = await Promise.all([
-            fetchAllRows("profiles", "id,email,full_name,contact,role,status", ["email", "id"]),
-            fetchAllRows("app_records", "collection,record_id,payload,owner_id,created_by", ["collection", "record_id"]),
+        const [profileRows, appRows, settingRows, preferenceResult, readRows, notificationRows] = await Promise.all([
+            fetchAllRows("profiles", "id,email,full_name,contact,role,status,created_at", ["email", "id"]),
+            fetchAllRows("app_records", "collection,record_id,payload,owner_id,created_by,created_at,updated_at", ["collection", "record_id"]),
             fetchAllRows("system_settings", "setting_key,setting_value", ["setting_key"]),
             supabaseClient.from("user_preferences")
                 .select("notification_settings")
@@ -668,7 +677,8 @@ document.addEventListener("DOMContentLoaded", function () {
                 .maybeSingle(),
             supabaseClient.from("announcement_reads")
                 .select("announcement_id")
-                .eq("user_id", session.user.id)
+                .eq("user_id", session.user.id),
+            fetchUserNotifications(session.user.id)
         ]);
         if (preferenceResult.error) throw preferenceResult.error;
         if (readRows.error) throw readRows.error;
@@ -691,7 +701,9 @@ document.addEventListener("DOMContentLoaded", function () {
                 record_id: row.record_id,
                 payload: row.payload || {},
                 owner_id: row.owner_id,
-                created_by: row.created_by
+                created_by: row.created_by,
+                created_at: row.created_at,
+                updated_at: row.updated_at
             };
             collectionRows.set(row.record_id, normalizedRow);
             if (normalizedRow.payload.__deleted === true) return;
@@ -712,9 +724,13 @@ document.addEventListener("DOMContentLoaded", function () {
         });
 
         const profiles = (profileRows || []).map(profileFromRow);
+        profileActivityRows.clear();
+        (profileRows || []).forEach(profile => profileActivityRows.set(profile.id, profile));
         const settingsByKey = new Map((settingRows || []).map(row => [row.setting_key, row.setting_value]));
         currentSession = session;
         currentUser = profileFromRow(profile);
+        notifications = notificationRows || [];
+        sortNotifications();
         replaceArrayContents(programs, collections.programs);
         replaceArrayContents(participants, collections.participants);
         replaceArrayContents(registrations, collections.registrations);
@@ -731,8 +747,11 @@ document.addEventListener("DOMContentLoaded", function () {
             ...DEFAULT_GLOBAL_NOTIFICATION_SETTINGS,
             ...(settingsByKey.get("notifications") || {})
         };
+        const savedPersonalNotificationSettings =
+            preferenceResult.data?.notification_settings || {};
         personalNotificationSettings = {
-            sound: preferenceResult.data?.notification_settings?.sound !== false
+            system: savedPersonalNotificationSettings.system !== false,
+            sound: savedPersonalNotificationSettings.sound !== false
         };
         try {
             await refreshProfilePhoto(currentUser);
@@ -744,6 +763,7 @@ document.addEventListener("DOMContentLoaded", function () {
         updateProfileMenu(currentUser);
         if (headerUser) headerUser.textContent = currentUser.name + " (" + currentUser.role + ")";
         applyBranding();
+        startNotificationRealtime(currentUser.id);
         renderNotificationBell();
     }
 
@@ -802,7 +822,10 @@ document.addEventListener("DOMContentLoaded", function () {
                 };
             }
             if (personalChanged) {
-                const preferences = { sound: Boolean(value.sound) };
+                const preferences = {
+                    ...personalNotificationSettings,
+                    sound: Boolean(value.sound)
+                };
                 const { error: preferenceError } = await supabaseClient.from("user_preferences").upsert({
                     user_id: currentUser.id,
                     notification_settings: preferences
@@ -890,8 +913,7 @@ document.addEventListener("DOMContentLoaded", function () {
         return {
             ...DEFAULT_GLOBAL_NOTIFICATION_SETTINGS,
             ...globalNotificationSettings,
-            sound: true,
-            ...personalNotificationSettings
+            sound: personalNotificationSettings.sound !== false
         };
     }
 
@@ -1125,6 +1147,7 @@ document.addEventListener("DOMContentLoaded", function () {
     let assessments = [];
     let completionRecords = [];
     let users = [];
+    let notifications = [];
 
     function getUserContact(user) {
         const accountContact = String(user?.contact || "").trim();
@@ -1145,17 +1168,43 @@ document.addEventListener("DOMContentLoaded", function () {
     // NOTIFICATION BELL SYSTEM
     // --------------------------------------------------
 
-    function isNotificationRead(item) {
+    function isAnnouncementRead(item) {
         const email = (currentUser?.email || "").toLowerCase();
         if (!email) return true;
         return Array.isArray(item.readBy) && item.readBy.includes(email);
     }
 
-    async function markNotificationAsRead(index) {
+    async function markAnnouncementNotificationsAsRead(items) {
+        const entityIds = items
+            .map(item => String(item.id || item._cloudId || ""))
+            .filter(Boolean);
+        if (!entityIds.length || !currentUser?.id) return;
+
+        const readAt = new Date().toISOString();
+        const { error } = await supabaseClient.from("notifications")
+            .update({ read_at: readAt })
+            .eq("recipient_id", currentUser.id)
+            .eq("type", "announcement_published")
+            .in("entity_id", entityIds)
+            .is("read_at", null);
+        if (error) throw error;
+
+        const idSet = new Set(entityIds);
+        notifications.forEach(notification => {
+            if (notification.type === "announcement_published" &&
+                idSet.has(String(notification.entity_id)) &&
+                !notification.read_at) {
+                notification.read_at = readAt;
+            }
+        });
+        renderNotificationBell();
+    }
+
+    async function markAnnouncementAsRead(index) {
         const email = (currentUser?.email || "").toLowerCase();
         const item = announcements[index];
         if (!email || !currentUser?.id || !item) return false;
-        if (isNotificationRead(item)) return true;
+        if (isAnnouncementRead(item)) return true;
         beginSync("Updating notification status...");
         try {
             const { error } = await supabaseClient.from("announcement_reads").upsert({
@@ -1163,6 +1212,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 announcement_id: String(item.id)
             }, { onConflict: "user_id,announcement_id" });
             if (error) throw error;
+            await markAnnouncementNotificationsAsRead([item]);
             if (!Array.isArray(item.readBy)) item.readBy = [];
             item.readBy.push(email);
             renderNotificationBell();
@@ -1176,10 +1226,10 @@ document.addEventListener("DOMContentLoaded", function () {
         }
     }
 
-    async function markAllNotificationsAsRead() {
+    async function markAllAnnouncementsAsRead() {
         const email = (currentUser?.email || "").toLowerCase();
         if (!email || !currentUser?.id) return;
-        const unread = announcements.filter(item => !isNotificationRead(item));
+        const unread = announcements.filter(item => !isAnnouncementRead(item));
         if (unread.length) {
             beginSync("Updating notification status...");
             try {
@@ -1191,6 +1241,7 @@ document.addEventListener("DOMContentLoaded", function () {
                     { onConflict: "user_id,announcement_id" }
                 );
                 if (error) throw error;
+                await markAnnouncementNotificationsAsRead(unread);
             } catch (error) {
                 console.error("Unable to mark announcements as read:", error);
                 showToast("Notification status could not be saved: " + error.message, "error");
@@ -1213,7 +1264,7 @@ document.addEventListener("DOMContentLoaded", function () {
     function renderNotificationBell() {
         if (!notificationBadge || !notificationDropdownList) return;
 
-        const unreadCount = announcements.filter(item => !isNotificationRead(item)).length;
+        const unreadCount = notifications.filter(item => !item.read_at).length;
 
         if (notificationBellBtn) {
             notificationBellBtn.classList.toggle("has-unread", unreadCount > 0);
@@ -1232,31 +1283,291 @@ document.addEventListener("DOMContentLoaded", function () {
             notificationBadge.hidden = true;
         }
 
-        if (!announcements.length) {
+        if (!notifications.length) {
             notificationDropdownList.innerHTML = `
                 <div class="notif-empty-state">No notifications or announcements yet.</div>
             `;
             return;
         }
 
-        const recentItems = announcements
-            .map((item, idx) => ({ item, idx }))
-            .reverse()
+        const recentItems = [...notifications]
+            .sort((left, right) => new Date(right.created_at) - new Date(left.created_at))
             .slice(0, 6);
 
-        notificationDropdownList.innerHTML = recentItems.map(({ item, idx }) => {
-            const unread = !isNotificationRead(item);
+        notificationDropdownList.innerHTML = recentItems.map(item => {
+            const unread = !item.read_at;
             return `
-                <div class="notif-dropdown-item ${unread ? "unread" : ""}" data-notif-index="${idx}">
+                <div class="notif-dropdown-item ${unread ? "unread" : ""}" data-notification-id="${escapeHTML(item.id)}"
+                    role="button" tabindex="0" aria-label="${escapeHTML(item.title)}">
                     <div class="notif-item-body">
                         <div class="notif-item-title">${escapeHTML(item.title)}</div>
                         <div class="notif-item-msg">${escapeHTML(item.message)}</div>
-                        <div class="notif-item-meta">${escapeHTML(item.date || "System Announcement")}</div>
+                        <div class="notif-item-meta">${escapeHTML(formatNotificationDate(item.created_at))}</div>
                     </div>
                     ${unread ? '<span class="notif-unread-dot" title="Unread"></span>' : ""}
                 </div>
             `;
         }).join("");
+    }
+
+    function formatNotificationDate(value) {
+        const date = new Date(value);
+        return Number.isNaN(date.getTime())
+            ? "Recently"
+            : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+    }
+
+    function getNotificationTarget(item) {
+        const targets = {
+            registration_submitted: { page: "registration", label: "registrations" },
+            registration_approved: { page: "registration", label: "your registration" },
+            registration_rejected: { page: "registration", label: "your registration" },
+            schedule_created: { page: "schedules", label: "training schedules" },
+            schedule_updated: { page: "schedules", label: "training schedules" },
+            announcement_published: { page: "announcements", label: "announcements" },
+            attendance_recorded: { page: "attendance", label: "attendance" },
+            assessment_available: { page: "assessment", label: "assessments" },
+            completion_available: { page: "records", label: "training records" },
+            user_registered: { page: "users", label: "user accounts" }
+        };
+        return targets[item.type] || { page: "announcements", label: "announcements" };
+    }
+
+    function sortNotifications() {
+        notifications.sort((left, right) =>
+            new Date(right.created_at) - new Date(left.created_at)
+        );
+    }
+
+    function mergeNotifications(rows) {
+        const byId = new Map(notifications.map(item => [item.id, item]));
+        (rows || []).forEach(row => byId.set(row.id, row));
+        notifications = Array.from(byId.values());
+        sortNotifications();
+        renderNotificationBell();
+    }
+
+    async function fetchUserNotifications(userId) {
+        const allRows = [];
+        const pageSize = 1000;
+        for (let offset = 0; ; offset += pageSize) {
+            const { data, error } = await supabaseClient
+                .from("notifications")
+                .select("id,recipient_id,type,title,message,link,entity_id,created_at,read_at")
+                .eq("recipient_id", userId)
+                .order("created_at", { ascending: false })
+                .order("id", { ascending: false })
+                .range(offset, offset + pageSize - 1);
+            if (error) throw error;
+            allRows.push(...(data || []));
+            if (!data || data.length < pageSize) break;
+        }
+        return allRows;
+    }
+
+    async function refreshNotificationsFromSupabase(userId) {
+        if (!supabaseClient || currentUser?.id !== userId) return;
+        try {
+            const rows = await fetchUserNotifications(userId);
+            if (currentUser?.id === userId) mergeNotifications(rows);
+        } catch (error) {
+            console.error("Unable to refresh notifications:", error);
+        }
+    }
+
+    function stopNotificationRealtime() {
+        const channel = notificationRealtimeChannel;
+        notificationRealtimeChannel = null;
+        notificationRealtimeUserId = null;
+        if (!channel || !supabaseClient) return;
+        supabaseClient.removeChannel(channel).then(status => {
+            if (status !== "ok") {
+                console.error("Unable to cleanly close notification subscription:", status);
+            }
+        }).catch(error => {
+            console.error("Unable to close notification subscription:", error);
+        });
+    }
+
+    function startNotificationRealtime(userId) {
+        if (!supabaseClient || !userId || notificationRealtimeUserId === userId) return;
+        stopNotificationRealtime();
+        notificationRealtimeUserId = userId;
+        notificationRealtimeChannel = supabaseClient
+            .channel("textilelearn-notifications-" + userId)
+            .on("postgres_changes", {
+                event: "*",
+                schema: "public",
+                table: "notifications",
+                filter: "recipient_id=eq." + userId
+            }, payload => {
+                if (currentUser?.id !== userId) return;
+                if (payload.eventType === "INSERT" && payload.new) {
+                    if (!notifications.some(item => item.id === payload.new.id)) {
+                        mergeNotifications([payload.new]);
+                        if (!payload.new.read_at) playNotificationSound();
+                    }
+                    return;
+                }
+                if (payload.eventType === "UPDATE" && payload.new) {
+                    mergeNotifications([payload.new]);
+                }
+            })
+            .subscribe(status => {
+                if (status === "SUBSCRIBED") {
+                    refreshNotificationsFromSupabase(userId);
+                } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+                    console.error("Notification Realtime subscription status:", status);
+                }
+            });
+    }
+
+    function stopActivityRealtime() {
+        const channel = activityRealtimeChannel;
+        activityRealtimeChannel = null;
+        activityRealtimeUserId = null;
+        if (!channel || !supabaseClient) return;
+        supabaseClient.removeChannel(channel).then(status => {
+            if (status !== "ok") {
+                console.error("Unable to cleanly close activity subscription:", status);
+            }
+        }).catch(error => {
+            console.error("Unable to close activity subscription:", error);
+        });
+    }
+
+    function applyActivityRecordChange(payload, userId) {
+        if (currentUser?.id !== userId || !["dashboard", "recent-activities"].includes(activePageName)) return;
+        const row = payload.eventType === "DELETE" ? payload.old : payload.new;
+        if (!row?.collection || !row.record_id) return;
+        const collectionRows = recordRowsByCollection.get(row.collection);
+        if (!collectionRows) return;
+
+        if (payload.eventType === "DELETE") {
+            collectionRows.delete(row.record_id);
+        } else {
+            collectionRows.set(row.record_id, {
+                collection: row.collection,
+                record_id: row.record_id,
+                payload: row.payload || {},
+                owner_id: row.owner_id,
+                created_by: row.created_by,
+                created_at: row.created_at,
+                updated_at: row.updated_at
+            });
+        }
+        renderActivityPanels();
+    }
+
+    function applyActivityProfileChange(payload, userId) {
+        if (currentUser?.id !== userId || !["dashboard", "recent-activities"].includes(activePageName)) return;
+        const profile = payload.eventType === "DELETE" ? payload.old : payload.new;
+        if (!profile?.id) return;
+        if (payload.eventType === "DELETE") {
+            profileActivityRows.delete(profile.id);
+        } else {
+            profileActivityRows.set(profile.id, profile);
+        }
+        renderActivityPanels();
+    }
+
+    function startActivityRealtime(userId) {
+        if (!supabaseClient || !userId || activityRealtimeUserId === userId) return;
+        stopActivityRealtime();
+        activityRealtimeUserId = userId;
+        activityRealtimeChannel = supabaseClient
+            .channel("textilelearn-activities-" + userId)
+            .on("postgres_changes", {
+                event: "*",
+                schema: "public",
+                table: "app_records"
+            }, payload => applyActivityRecordChange(payload, userId))
+            .on("postgres_changes", {
+                event: "*",
+                schema: "public",
+                table: "profiles"
+            }, payload => applyActivityProfileChange(payload, userId))
+            .subscribe(status => {
+                if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+                    console.error("Activity Realtime subscription status:", status);
+                }
+            });
+    }
+
+    function syncActivityRealtimeSubscription(pageName) {
+        if (pageName === "dashboard" || pageName === "recent-activities") {
+            startActivityRealtime(currentUser?.id);
+        } else {
+            stopActivityRealtime();
+        }
+    }
+
+    async function markNotificationAsRead(notificationId) {
+        const item = notifications.find(notification => notification.id === notificationId);
+        if (!currentUser?.id || !item || item.read_at) return Boolean(item);
+        beginSync("Updating notification status...");
+        try {
+            const { error } = await supabaseClient.from("notifications")
+                .update({ read_at: new Date().toISOString() })
+                .eq("id", notificationId)
+                .eq("recipient_id", currentUser.id)
+                .is("read_at", null);
+            if (error) throw error;
+            item.read_at = new Date().toISOString();
+            if (item.type === "announcement_published") {
+                const announcement = announcements.find(candidate =>
+                    String(candidate.id || candidate._cloudId) === String(item.entity_id)
+                );
+                const email = String(currentUser.email || "").toLowerCase();
+                if (announcement && email) {
+                    if (!Array.isArray(announcement.readBy)) announcement.readBy = [];
+                    if (!announcement.readBy.includes(email)) announcement.readBy.push(email);
+                }
+            }
+            renderNotificationBell();
+            return true;
+        } catch (error) {
+            console.error("Unable to mark notification as read:", error);
+            showToast("Notification status could not be saved: " + error.message, "error");
+            return false;
+        } finally {
+            endSync();
+        }
+    }
+
+    async function markAllNotificationsAsRead() {
+        if (!currentUser?.id) return;
+        const unread = notifications.filter(item => !item.read_at);
+        if (!unread.length) return;
+        const readAt = new Date().toISOString();
+        beginSync("Updating notification status...");
+        try {
+            const { error } = await supabaseClient.from("notifications")
+                .update({ read_at: readAt })
+                .eq("recipient_id", currentUser.id)
+                .is("read_at", null);
+            if (error) throw error;
+            unread.forEach(item => { item.read_at = readAt; });
+            const readAnnouncementIds = new Set(unread
+                .filter(item => item.type === "announcement_published")
+                .map(item => String(item.entity_id)));
+            const email = String(currentUser.email || "").toLowerCase();
+            if (email) {
+                announcements.forEach(announcement => {
+                    if (readAnnouncementIds.has(String(announcement.id || announcement._cloudId))) {
+                        if (!Array.isArray(announcement.readBy)) announcement.readBy = [];
+                        if (!announcement.readBy.includes(email)) announcement.readBy.push(email);
+                    }
+                });
+            }
+            renderNotificationBell();
+            showToast("All notifications marked as read.", "success");
+        } catch (error) {
+            console.error("Unable to mark notifications as read:", error);
+            showToast("Notification status could not be saved: " + error.message, "error");
+        } finally {
+            endSync();
+        }
     }
 
     function unlockNotificationAudio() {
@@ -1355,13 +1666,28 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     if (notificationDropdownList) {
-        notificationDropdownList.addEventListener("click", async function (event) {
-            const itemEl = event.target.closest("[data-notif-index]");
+        const openNotification = async function (itemEl) {
             if (!itemEl) return;
-            const idx = Number(itemEl.getAttribute("data-notif-index"));
-            await markNotificationAsRead(idx);
+            const notificationId = itemEl.getAttribute("data-notification-id");
+            const item = notifications.find(notification => notification.id === notificationId);
+            if (!item) return;
+            if (!await markNotificationAsRead(notificationId)) return;
             toggleNotificationDropdown(true);
-            showPage("announcements");
+            const target = getNotificationTarget(item);
+            showPage(target.page);
+            if (window.location.hash !== "#" + target.page) {
+                window.location.hash = target.page;
+            }
+        };
+        notificationDropdownList.addEventListener("click", async function (event) {
+            await openNotification(event.target.closest("[data-notification-id]"));
+        });
+        notificationDropdownList.addEventListener("keydown", async function (event) {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            const itemEl = event.target.closest("[data-notification-id]");
+            if (!itemEl) return;
+            event.preventDefault();
+            await openNotification(itemEl);
         });
     }
 
@@ -1645,7 +1971,7 @@ document.addEventListener("DOMContentLoaded", function () {
             .map((a, idx) => ({ a, idx }))
             .reverse()
             .map(({ a, idx }) => {
-                const unread = !isNotificationRead(a);
+                const unread = !isAnnouncementRead(a);
                 return `
                     <div class="announcement-item ${unread ? "unread" : ""}">
                         <div class="announcement-item-body">
@@ -2211,6 +2537,232 @@ document.addEventListener("DOMContentLoaded", function () {
     // WEBSITE PAGES
     // --------------------------------------------------
 
+    const ACTIVITY_TYPE_LABELS = {
+        account: "Account",
+        registration: "Training Registration",
+        approval: "Approval / Rejection",
+        schedule: "Schedule",
+        attendance: "Attendance",
+        announcement: "Announcement",
+        assessment: "Assessment",
+        completion: "Completion"
+    };
+
+    function buildRecentActivities() {
+        const byKey = new Map();
+        const addActivity = (key, type, title, description, occurredAt, page) => {
+            const timestamp = Date.parse(occurredAt || "");
+            if (!key || !Number.isFinite(timestamp) || byKey.has(key)) return;
+            byKey.set(key, {
+                key,
+                type,
+                title,
+                description,
+                occurredAt: new Date(timestamp).toISOString(),
+                page
+            });
+        };
+        const rowsFor = collection =>
+            Array.from(recordRowsByCollection.get(collection)?.values() || [])
+                .filter(row => row.payload && row.payload.__deleted !== true);
+        const isLater = (later, earlier) => {
+            const laterTime = Date.parse(later || "");
+            const earlierTime = Date.parse(earlier || "");
+            return Number.isFinite(laterTime) &&
+                Number.isFinite(earlierTime) &&
+                laterTime > earlierTime;
+        };
+
+        profileActivityRows.forEach(profile => {
+            if (profile.role !== "User") return;
+            const displayName = profile.full_name || profile.email || "User";
+            addActivity(
+                "profile:" + profile.id + ":created",
+                "account",
+                isAdmin() ? "New user account: " + displayName : "Your account was created",
+                isAdmin() ? "A user account was registered." : "Your TextileLearn account is ready.",
+                profile.created_at,
+                isAdmin() ? "users" : "profile"
+            );
+        });
+
+        rowsFor("registrations").forEach(row => {
+            const record = row.payload;
+            const program = record.program || "a training program";
+            const participant = record.name || record.participant || "Participant";
+            addActivity(
+                "registration:" + row.record_id + ":submitted",
+                "registration",
+                "Training registration submitted",
+                participant + " registered for " + program + ".",
+                row.created_at,
+                "registration"
+            );
+            if ((record.status === "Approved" || record.status === "Rejected") &&
+                isLater(row.updated_at, row.created_at)) {
+                addActivity(
+                    "registration:" + row.record_id + ":status:" + record.status,
+                    "approval",
+                    "Registration " + record.status.toLowerCase(),
+                    "The registration for " + program + " was " + record.status.toLowerCase() + ".",
+                    row.updated_at,
+                    "registration"
+                );
+            }
+        });
+
+        rowsFor("schedules").forEach(row => {
+            const record = row.payload;
+            const scheduleDescription = [
+                record.date,
+                record.time,
+                record.venue
+            ].filter(Boolean).join(" · ");
+            addActivity(
+                "schedule:" + row.record_id + ":created",
+                "schedule",
+                "Training schedule created",
+                (record.program || "A training program") +
+                    (scheduleDescription ? " — " + scheduleDescription : "."),
+                row.created_at,
+                "schedules"
+            );
+            if (isLater(row.updated_at, row.created_at)) {
+                addActivity(
+                    "schedule:" + row.record_id + ":updated:" + row.updated_at,
+                    "schedule",
+                    "Training schedule updated",
+                    (record.program || "A training program") +
+                        (scheduleDescription ? " — " + scheduleDescription : "."),
+                    row.updated_at,
+                    "schedules"
+                );
+            }
+        });
+
+        rowsFor("attendance").forEach(row => {
+            const record = row.payload;
+            addActivity(
+                "attendance:" + row.record_id + ":created",
+                "attendance",
+                "Attendance recorded",
+                (record.name || "Participant") + " — " +
+                    (record.program || "training") + ": " +
+                    (record.status || "Present") + ".",
+                row.created_at,
+                "attendance"
+            );
+        });
+
+        rowsFor("announcements").forEach(row => {
+            const record = row.payload;
+            addActivity(
+                "announcement:" + row.record_id + ":published",
+                "announcement",
+                "Announcement published",
+                record.title || "A new TextileLearn announcement was published.",
+                row.created_at,
+                "announcements"
+            );
+        });
+
+        rowsFor("assessments").forEach(row => {
+            const record = row.payload;
+            addActivity(
+                "assessment:" + row.record_id + ":created",
+                "assessment",
+                "Assessment result available",
+                (record.participant || "Participant") + " — " +
+                    (record.training || "Training assessment") + ".",
+                row.created_at,
+                "assessment"
+            );
+        });
+
+        rowsFor("completions").forEach(row => {
+            const record = row.payload;
+            addActivity(
+                "completion:" + row.record_id + ":created",
+                "completion",
+                "Training completion record available",
+                (record.participant || "Participant") + " — " +
+                    (record.training || "Training program") +
+                    (record.status ? ": " + record.status : "."),
+                row.created_at,
+                "records"
+            );
+        });
+
+        return Array.from(byKey.values()).sort((left, right) =>
+            Date.parse(right.occurredAt) - Date.parse(left.occurredAt) ||
+            right.key.localeCompare(left.key)
+        );
+    }
+
+    function formatActivityDate(value) {
+        const date = new Date(value);
+        return Number.isNaN(date.getTime())
+            ? "Date unavailable"
+            : date.toLocaleString(undefined, {
+                dateStyle: "medium",
+                timeStyle: "short"
+            });
+    }
+
+    function renderActivityCards(activities, emptyMessage = "No recent activity recorded yet.") {
+        if (!activities.length) {
+            return `<p class="text-muted">${escapeHTML(emptyMessage)}</p>`;
+        }
+        return activities.map(activity => `
+            <a class="activity-item activity-link" href="#${escapeHTML(activity.page)}"
+                data-activity-key="${escapeHTML(activity.key)}">
+                <span class="activity-dot ${["schedule", "announcement", "approval"].includes(activity.type) ? "ocean" : ""}"></span>
+                <span class="activity-content">
+                    <span class="activity-heading">
+                        <span class="activity-title">${escapeHTML(activity.title)}</span>
+                        <span class="activity-type-badge">${escapeHTML(ACTIVITY_TYPE_LABELS[activity.type] || "Activity")}</span>
+                    </span>
+                    <span class="activity-description">${escapeHTML(activity.description)}</span>
+                    <time class="activity-date" datetime="${escapeHTML(activity.occurredAt)}">${escapeHTML(formatActivityDate(activity.occurredAt))}</time>
+                </span>
+            </a>
+        `).join("");
+    }
+
+    function getFilteredRecentActivities() {
+        const query = activitySearchQuery.trim().toLowerCase();
+        return buildRecentActivities().filter(activity => {
+            if (activityTypeFilter !== "all" && activity.type !== activityTypeFilter) return false;
+            if (!query) return true;
+            return [
+                activity.title,
+                activity.description,
+                ACTIVITY_TYPE_LABELS[activity.type] || ""
+            ].some(value => value.toLowerCase().includes(query));
+        });
+    }
+
+    function renderActivityPanels() {
+        if (activePageName === "dashboard") {
+            const feed = document.getElementById("recent-activity-feed");
+            if (feed) feed.innerHTML = renderActivityCards(buildRecentActivities().slice(0, 4));
+        }
+        if (activePageName === "recent-activities") {
+            const activities = getFilteredRecentActivities();
+            const list = document.getElementById("recent-activity-list");
+            if (list) {
+                list.innerHTML = renderActivityCards(
+                    activities,
+                    "No activities match your search or selected type."
+                );
+            }
+            const count = document.getElementById("activity-result-count");
+            if (count) {
+                count.textContent = `Showing ${activities.length} activities`;
+            }
+        }
+    }
+
     const pages = {
         dashboard: {
             title: "Dashboard",
@@ -2231,32 +2783,6 @@ document.addEventListener("DOMContentLoaded", function () {
                     : attendanceRecords.filter(r => (r.email || "").toLowerCase() === userEmail);
 
                 const settings = loadSystemSettings();
-
-                // Build Recent Activities Feed
-                const recentActivities = [];
-                visibleAttendance.slice(-2).reverse().forEach(att => {
-                    recentActivities.push({
-                        title: `${att.name} attended ${att.program}`,
-                        meta: `Attendance recorded • ${att.dateTime}`,
-                        type: "turquoise"
-                    });
-                });
-                visibleRegistrations.slice(-2).reverse().forEach(reg => {
-                    recentActivities.push({
-                        title: `${reg.name} registered for ${reg.program}`,
-                        meta: `Registration Status: ${reg.status}`,
-                        type: "ocean"
-                    });
-                });
-                if (!recentActivities.length) {
-                    announcements.slice(-3).reverse().forEach(ann => {
-                        recentActivities.push({
-                            title: ann.title,
-                            meta: ann.message,
-                            type: "ocean"
-                        });
-                    });
-                }
 
                 return `
                     <!-- WELCOME SECTION & QUICK ACTIONS -->
@@ -2337,20 +2863,12 @@ document.addEventListener("DOMContentLoaded", function () {
                         <div class="content-card" style="margin-bottom:0;">
                             <div class="card-header-flex">
                                 <h3>Recent Activities</h3>
-                                <button type="button" class="btn-sm btn-outline" data-quick-nav="announcements">
+                                <button type="button" class="btn-sm btn-outline" data-quick-nav="recent-activities">
                                     View Updates
                                 </button>
                             </div>
-                            <div class="activity-feed">
-                                ${recentActivities.slice(0, 4).map(act => `
-                                    <div class="activity-item">
-                                        <span class="activity-dot ${act.type === "ocean" ? "ocean" : ""}"></span>
-                                        <div class="activity-content">
-                                            <h4>${escapeHTML(act.title)}</h4>
-                                            <p>${escapeHTML(act.meta)}</p>
-                                        </div>
-                                    </div>
-                                `).join("") || '<p class="text-muted">No recent activity recorded yet.</p>'}
+                            <div class="activity-feed" id="recent-activity-feed">
+                                ${renderActivityCards(buildRecentActivities().slice(0, 4))}
                             </div>
                         </div>
                     </div>
@@ -2386,6 +2904,51 @@ document.addEventListener("DOMContentLoaded", function () {
                                     `).join("") || '<tr><td colspan="5">No upcoming schedules.</td></tr>'}
                                 </tbody>
                             </table>
+                        </div>
+                    </div>
+                `;
+            }
+        },
+
+        "recent-activities": {
+            title: "Recent Activities",
+            description: "Search and review the latest activity available to your account",
+            content: function () {
+                const activities = getFilteredRecentActivities();
+                return `
+                    <div class="content-card">
+                        <div class="card-header-flex">
+                            <div>
+                                <h3>All Recent Activities</h3>
+                                <p class="text-muted">Activities are shown newest first and respect your account permissions.</p>
+                            </div>
+                            <button type="button" class="btn-sm btn-outline" data-quick-nav="dashboard">
+                                Back to Dashboard
+                            </button>
+                        </div>
+                        <div class="activity-filters">
+                            <div class="form-group">
+                                <label for="activity-search">Search activities</label>
+                                <input id="activity-search" type="search" value="${escapeHTML(activitySearchQuery)}"
+                                    placeholder="Search descriptions or activity types">
+                            </div>
+                            <div class="form-group">
+                                <label for="activity-type-filter">Activity type</label>
+                                <select id="activity-type-filter">
+                                    <option value="all" ${activityTypeFilter === "all" ? "selected" : ""}>All types</option>
+                                    ${Object.entries(ACTIVITY_TYPE_LABELS).map(([type, label]) => `
+                                        <option value="${escapeHTML(type)}" ${activityTypeFilter === type ? "selected" : ""}>
+                                            ${escapeHTML(label)}
+                                        </option>
+                                    `).join("")}
+                                </select>
+                            </div>
+                        </div>
+                        <p id="activity-result-count" class="text-muted" aria-live="polite">
+                            Showing ${activities.length} activities
+                        </p>
+                        <div class="activity-feed" id="recent-activity-list">
+                            ${renderActivityCards(activities, "No activities match your search or selected type.")}
                         </div>
                     </div>
                 `;
@@ -3256,20 +3819,25 @@ document.addEventListener("DOMContentLoaded", function () {
     // --------------------------------------------------
 
     function showPage(pageName, statusFilter = "") {
-        const cleanPage = String(pageName || "dashboard").replace(/^#/, "");
+        const requestedPage = String(pageName || "dashboard").replace(/^#/, "");
+        const cleanPage = pages[requestedPage] ? requestedPage : "dashboard";
 
         if (!isAdmin() && ADMIN_ONLY_PAGES.has(cleanPage)) {
             showToast("Access denied: This page is restricted to Administrators.", "error");
             if (window.location.hash && window.location.hash !== "#dashboard") {
                 window.location.hash = "#dashboard";
             }
+            activePageName = "dashboard";
             renderPage("dashboard");
+            syncActivityRealtimeSubscription("dashboard");
             return;
         }
 
         registrationStatusFilter =
             cleanPage === "registration" && statusFilter === "Pending" ? "Pending" : "";
+        activePageName = cleanPage;
         renderPage(cleanPage);
+        syncActivityRealtimeSubscription(cleanPage);
     }
 
     function renderPage(pageName) {
@@ -3768,9 +4336,15 @@ document.addEventListener("DOMContentLoaded", function () {
             }
         }
         stopQrScanner();
+        stopNotificationRealtime();
+        stopActivityRealtime();
+        profileActivityRows.clear();
+        recordRowsByCollection.forEach(rows => rows.clear());
         closeProfileMenu();
         currentUser = null;
         currentSession = null;
+        notifications = [];
+        renderNotificationBell();
         updateNavigationVisibility();
         toggleNotificationDropdown(true);
 
@@ -4013,6 +4587,13 @@ document.addEventListener("DOMContentLoaded", function () {
 
     if (pageContent) {
         pageContent.addEventListener("input", function (event) {
+            const activitySearch = event.target.closest("#activity-search");
+            if (activitySearch) {
+                activitySearchQuery = activitySearch.value;
+                renderActivityPanels();
+                return;
+            }
+
             const search = event.target.closest("[data-table-search]");
             if (!search) return;
 
@@ -4333,14 +4914,14 @@ document.addEventListener("DOMContentLoaded", function () {
             const markReadBtn = event.target.closest("[data-mark-read-index]");
             if (markReadBtn) {
                 const idx = Number(markReadBtn.getAttribute("data-mark-read-index"));
-                await markNotificationAsRead(idx);
+                await markAnnouncementAsRead(idx);
                 showPage("announcements");
                 return;
             }
 
             // MARK ALL READ ON ANNOUNCEMENTS PAGE
             if (event.target.closest("#page-mark-all-read")) {
-                await markAllNotificationsAsRead();
+                await markAllAnnouncementsAsRead();
                 return;
             }
 
@@ -4976,6 +5557,12 @@ document.addEventListener("DOMContentLoaded", function () {
 
         // FILE INPUT HANDLERS (QR Image & JSON Restore)
         pageContent.addEventListener("change", async function (event) {
+            if (event.target.id === "activity-type-filter") {
+                activityTypeFilter = event.target.value || "all";
+                renderActivityPanels();
+                return;
+            }
+
             if (event.target.id === "profile-photo-input") {
                 const file = event.target.files[0];
                 if (!file) return;
@@ -5365,7 +5952,6 @@ document.addEventListener("DOMContentLoaded", function () {
                     return;
                 }
 
-                playNotificationSound();
                 renderNotificationBell();
                 showPage("announcements");
                 showToast("Announcement posted!", "success");
@@ -5398,8 +5984,14 @@ document.addEventListener("DOMContentLoaded", function () {
                 return;
             }
             if (event === "SIGNED_OUT") {
+                stopNotificationRealtime();
+                stopActivityRealtime();
+                profileActivityRows.clear();
+                recordRowsByCollection.forEach(rows => rows.clear());
                 currentUser = null;
                 currentSession = null;
+                notifications = [];
+                renderNotificationBell();
                 if (workspaceRefreshTimer) {
                     window.clearInterval(workspaceRefreshTimer);
                     workspaceRefreshTimer = null;

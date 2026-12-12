@@ -1110,6 +1110,11 @@ code {
     background: var(--bg-main);
 }
 
+.notif-dropdown-item:focus-visible {
+    outline: 2px solid var(--ocean-blue);
+    outline-offset: -2px;
+}
+
 .notif-dropdown-item.unread {
     background: var(--information-bg);
 }
@@ -1325,6 +1330,24 @@ code {
     border-radius: var(--radius-sm);
 }
 
+.activity-item.activity-link {
+    color: inherit;
+    text-decoration: none;
+    cursor: pointer;
+    transition: border-color 0.18s ease, box-shadow 0.18s ease, transform 0.18s ease;
+}
+
+.activity-item.activity-link:hover {
+    border-color: var(--turquoise);
+    box-shadow: var(--shadow-sm);
+    transform: translateY(-1px);
+}
+
+.activity-item.activity-link:focus-visible {
+    outline: 2px solid var(--turquoise);
+    outline-offset: 2px;
+}
+
 .activity-dot {
     width: 9px;
     height: 9px;
@@ -1345,10 +1368,68 @@ code {
     margin-bottom: 2px;
 }
 
+.activity-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+}
+
+.activity-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--heading-navy);
+}
+
+.activity-type-badge {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--turquoise-soft);
+    color: var(--navy-sidebar);
+    font-size: 10.5px;
+    font-weight: 600;
+}
+
+.activity-content .activity-description,
+.activity-content .activity-date {
+    display: block;
+}
+
+.activity-content .activity-description {
+    margin-top: 4px;
+    font-size: 12.5px;
+    color: var(--text-muted);
+}
+
+.activity-content .activity-date {
+    margin-top: 5px;
+    font-size: 11.5px;
+    color: var(--text-muted);
+}
+
 .activity-content p {
     font-size: 12.5px;
     color: var(--text-muted);
     margin: 0;
+}
+
+.activity-filters {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(200px, 1fr);
+    gap: 16px;
+    margin: 20px 0 12px;
+}
+
+.activity-filters .form-group {
+    margin-bottom: 0;
+}
+
+@media (max-width: 640px) {
+    .activity-filters {
+        grid-template-columns: 1fr;
+        gap: 10px;
+    }
 }
 
 /* =========================================================
